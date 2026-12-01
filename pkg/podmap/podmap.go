@@ -80,7 +80,7 @@ func (p *PodMap) ContainerInfo(cgroupID uint64) (ContainerInfo, error) {
 
 	ids, err := p.index.ParseCgroupToIDs(cgroupID)
 	if errors.Is(err, ErrNotIndexed) {
-		rebuilt, rerr := p.index.RebuildCgroupIndex()
+		rebuilt, rerr := p.index.RebuildCgroupIndex(cgroupID)
 		if rerr != nil {
 			return ContainerInfo{}, fmt.Errorf("rebuild cgroup index: %w", rerr)
 		}
@@ -90,10 +90,7 @@ func (p *PodMap) ContainerInfo(cgroupID uint64) (ContainerInfo, error) {
 		}
 
 		p.cgroupIndexRebuilds.Add(1)
-
-		p.mu.Lock()
-		clear(p.cache)
-		p.mu.Unlock()
+		p.pruneCache()
 
 		ids, err = p.index.ParseCgroupToIDs(cgroupID)
 		if err != nil {
@@ -113,6 +110,17 @@ func (p *PodMap) ContainerInfo(cgroupID uint64) (ContainerInfo, error) {
 	p.mu.Unlock()
 
 	return info, nil
+}
+
+func (p *PodMap) pruneCache() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for id := range p.cache {
+		if _, err := p.index.Lookup(id); err != nil {
+			delete(p.cache, id)
+		}
+	}
 }
 
 func (p *PodMap) CgroupIndexRebuilds() uint64 {

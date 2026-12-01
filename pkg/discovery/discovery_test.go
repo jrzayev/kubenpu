@@ -212,3 +212,68 @@ func TestReadNumaNode(t *testing.T) {
 		}
 	})
 }
+
+func TestParseIDList(t *testing.T) {
+	valid := []struct {
+		name string
+		list string
+		want []int
+	}{
+		{name: "single id", list: "0", want: []int{0}},
+		{name: "range", list: "0-3", want: []int{0, 1, 2, 3}},
+		{name: "mixed with newline", list: "0-1,4,6-7\n", want: []int{0, 1, 4, 6, 7}},
+		{name: "empty", list: "", want: nil},
+	}
+
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseIDList(tc.list)
+			if err != nil {
+				t.Fatalf("ParseIDList(%q) error = %v, want nil", tc.list, err)
+			}
+
+			if len(got) != len(tc.want) {
+				t.Fatalf("ParseIDList(%q) = %v, want %v", tc.list, got, tc.want)
+			}
+
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("ParseIDList(%q) = %v, want %v", tc.list, got, tc.want)
+				}
+			}
+		})
+	}
+
+	invalid := []string{"a", "-1", "3-1", "0-", "0,,1", "1-2-3", "0-65536"}
+	for _, list := range invalid {
+		t.Run("invalid "+list, func(t *testing.T) {
+			if got, err := ParseIDList(list); err == nil {
+				t.Errorf("ParseIDList(%q) = %v, want error", list, got)
+			}
+		})
+	}
+}
+
+func TestReadNodesWithCPUs(t *testing.T) {
+	t.Run("reads nodes with cpus", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "has_cpu"), []byte("0-1\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile(has_cpu) error = %v", err)
+		}
+
+		nodes, err := ReadNodesWithCPUs(dir)
+		if err != nil {
+			t.Fatalf("ReadNodesWithCPUs() error = %v, want nil", err)
+		}
+
+		if len(nodes) != 2 || !nodes[0] || !nodes[1] {
+			t.Errorf("ReadNodesWithCPUs() = %v, want nodes 0 and 1", nodes)
+		}
+	})
+
+	t.Run("missing file returns error", func(t *testing.T) {
+		if _, err := ReadNodesWithCPUs(t.TempDir()); err == nil {
+			t.Errorf("ReadNodesWithCPUs() error = nil, want error")
+		}
+	})
+}

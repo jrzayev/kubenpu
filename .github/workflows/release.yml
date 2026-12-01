@@ -63,9 +63,13 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.2
+          checksum-policy: required
+
       - name: package and push helm chart
         run: |
-          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
           helm lint "$CHART_PATH"
           helm package "$CHART_PATH" --destination /tmp
           echo "${{ secrets.GITHUB_TOKEN }}" | \

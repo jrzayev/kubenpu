@@ -41,9 +41,13 @@ jobs:
       - name: test
         run: go test ./... -count=1
 
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.2
+          checksum-policy: required
+
       - name: helm lint
         run: |
-          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
           helm lint deploy/helm
           helm template deploy/helm > /dev/null
 

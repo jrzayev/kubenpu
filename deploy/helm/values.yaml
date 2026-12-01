@@ -20,6 +20,8 @@ config:
   sysfsAccelPath: /sys/class/accel
   cgroupRootPath: /sys/fs/cgroup
   criSocketPath: /run/containerd/containerd.sock
+  schedExt: 0
+  schedHintTTLSeconds: 30
 
 mountAccel: false
 

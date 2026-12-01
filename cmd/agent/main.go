@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/jrzayev/kubenpu/pkg/config"
@@ -27,6 +28,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
+	"github.com/jrzayev/kubenpu/pkg/sched"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
@@ -148,6 +150,36 @@ func main() {
 		}
 	}(p)
 
+	if appConfig.SchedExt {
+		schedExt, serr := startSchedExt(appConfig, devices, *debugFlag)
+		if serr != nil {
+			log.Printf("sched_ext: scheduler not loaded: %v", serr)
+		} else {
+			log.Print("sched_ext: kubenpu scheduler attached")
+
+			defer func(s *sched.Scheduler) {
+				if cerr := s.Close(); cerr != nil {
+					log.Print(cerr)
+				}
+			}(schedExt)
+
+			go schedExt.Watch(time.Second)
+		}
+
+		collector.SetSchedExtSource(func() (bool, map[string]uint64) {
+			if schedExt == nil || !schedExt.Enabled() {
+				return false, nil
+			}
+
+			stats, statsErr := schedExt.Stats()
+			if statsErr != nil {
+				return false, nil
+			}
+
+			return true, stats
+		})
+	}
+
 	var ready atomic.Bool
 
 	srv := metrics.NewServer(
@@ -196,6 +228,9 @@ func main() {
 	queue := make(chan loader.Event, appConfig.QueueSize)
 	var workers sync.WaitGroup
 
+	lookupErrors := newRateLimitedLogger(errorLogInterval)
+	readErrors := newRateLimitedLogger(errorLogInterval)
+
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
@@ -227,7 +262,7 @@ func main() {
 			}
 
 			if err != nil {
-				log.Print(err)
+				lookupErrors.Print(err)
 				continue
 			}
 
@@ -250,7 +285,7 @@ func main() {
 			break
 		}
 		if err != nil {
-			log.Print(err)
+			readErrors.Print(err)
 			continue
 		}
 

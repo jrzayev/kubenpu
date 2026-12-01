@@ -5,10 +5,13 @@
 package config
 
 import (
+	"math"
 	"os"
 	"strconv"
 	"time"
 )
+
+const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
 
 type Config struct {
 	Host            string
@@ -26,6 +29,9 @@ type Config struct {
 	CriTimeout      time.Duration
 	CacheTTL        time.Duration
 	QueueSize       int
+	SysfsNodePath   string
+	SchedExt        bool
+	SchedHintTTL    time.Duration
 }
 
 func Load() Config {
@@ -45,6 +51,9 @@ func Load() Config {
 		CriTimeout:      getEnvTimeDuration("KUBENPU_CRI_TIMEOUT", 5*time.Second),
 		CacheTTL:        getEnvTimeDuration("KUBENPU_CACHE_TTL", 60*time.Second),
 		QueueSize:       getEnvInt("KUBENPU_QUEUE_SIZE", 4096),
+		SysfsNodePath:   getEnv("KUBENPU_SYSFS_NODE_PATH", "/sys/devices/system/node"),
+		SchedExt:        getEnvInt("KUBENPU_SCHED_EXT", 0) != 0,
+		SchedHintTTL:    getEnvTimeDuration("KUBENPU_SCHED_HINT_TTL", 30*time.Second),
 	}
 	return cfg
 }
@@ -80,7 +89,7 @@ func getEnvTimeDuration(key string, fallback time.Duration) time.Duration {
 	}
 
 	seconds, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
+	if err != nil || seconds <= 0 || seconds > maxDurationSeconds {
 		return fallback
 	}
 

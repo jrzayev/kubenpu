@@ -53,11 +53,14 @@ type Collector struct {
 
 	cgroupIndexRebuildsSource func() uint64
 	kernelDroppedSource       func() (uint64, error)
+	schedExtSource            func() (bool, map[string]uint64)
 
-	ioctlDesc          *prometheus.Desc
-	eventsDroppedDesc  *prometheus.Desc
-	cgroupRebuildsDesc *prometheus.Desc
-	deviceInfoDesc     *prometheus.Desc
+	ioctlDesc           *prometheus.Desc
+	eventsDroppedDesc   *prometheus.Desc
+	cgroupRebuildsDesc  *prometheus.Desc
+	deviceInfoDesc      *prometheus.Desc
+	schedExtEnabledDesc *prometheus.Desc
+	schedExtEventsDesc  *prometheus.Desc
 }
 
 func NewCollector() *Collector {
@@ -95,6 +98,18 @@ func NewCollector() *Collector {
 			[]string{"device", "vendor", "driver", "pci_id", "numa_node"},
 			nil,
 		),
+		schedExtEnabledDesc: prometheus.NewDesc(
+			"kubenpu_sched_ext_enabled",
+			"Whether the kubenpu sched_ext scheduler is attached",
+			nil,
+			nil,
+		),
+		schedExtEventsDesc: prometheus.NewDesc(
+			"kubenpu_sched_ext_events_total",
+			"Total number of sched_ext placement decisions",
+			[]string{"event"},
+			nil,
+		),
 	}
 }
 
@@ -103,6 +118,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.eventsDroppedDesc
 	ch <- c.cgroupRebuildsDesc
 	ch <- c.deviceInfoDesc
+	ch <- c.schedExtEnabledDesc
+	ch <- c.schedExtEventsDesc
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
@@ -167,6 +184,30 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			k.numaNode,
 		)
 	}
+
+	if c.schedExtSource != nil {
+		enabled, events := c.schedExtSource()
+
+		value := 0.0
+		if enabled {
+			value = 1
+		}
+
+		ch <- prometheus.MustNewConstMetric(
+			c.schedExtEnabledDesc,
+			prometheus.GaugeValue,
+			value,
+		)
+
+		for event, count := range events {
+			ch <- prometheus.MustNewConstMetric(
+				c.schedExtEventsDesc,
+				prometheus.CounterValue,
+				float64(count),
+				event,
+			)
+		}
+	}
 }
 
 func (c *Collector) IncIoctl(namespace string, pod string, container string,
@@ -203,6 +244,13 @@ func (c *Collector) SetKernelDroppedSource(source func() (uint64, error)) {
 	defer c.mu.Unlock()
 
 	c.kernelDroppedSource = source
+}
+
+func (c *Collector) SetSchedExtSource(source func() (bool, map[string]uint64)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.schedExtSource = source
 }
 
 func (c *Collector) SetDeviceInfo(device string, vendor string, driver string, pciID string, numaNode string) {

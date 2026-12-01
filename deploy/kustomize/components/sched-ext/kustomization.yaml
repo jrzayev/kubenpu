@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - target:
+      kind: DaemonSet
+      name: kubenpu
+    patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: kubenpu
+      spec:
+        template:
+          spec:
+            containers:
+              - name: agent
+                env:
+                  - name: KUBENPU_SCHED_EXT
+                    value: "1"

@@ -71,6 +71,10 @@ spec:
               value: {{ .Values.config.cgroupRootPath | quote }}
             - name: KUBENPU_CRI_SOCKET_PATH
               value: {{ .Values.config.criSocketPath | quote }}
+            - name: KUBENPU_SCHED_EXT
+              value: {{ .Values.config.schedExt | quote }}
+            - name: KUBENPU_SCHED_HINT_TTL
+              value: {{ .Values.config.schedHintTTLSeconds | quote }}
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

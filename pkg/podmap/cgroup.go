@@ -19,10 +19,10 @@ type ToIDs struct {
 }
 
 type Index struct {
-	byInode     map[uint64]string
-	root        string
-	lastUpdated time.Time
-	interval    time.Duration
+	byInode  map[uint64]string
+	missed   map[uint64]time.Time
+	root     string
+	interval time.Duration
 }
 
 func parseCgroupPath(path string) (*ToIDs, error) {
@@ -94,15 +94,16 @@ func BuildCgroupIndex(root string, interval time.Duration) (*Index, error) {
 	}
 
 	return &Index{
-		byInode:     byInode,
-		root:        root,
-		interval:    interval,
-		lastUpdated: time.Now(),
+		byInode:  byInode,
+		missed:   make(map[uint64]time.Time),
+		root:     root,
+		interval: interval,
 	}, nil
 }
 
-func (idx *Index) RebuildCgroupIndex() (bool, error) {
-	if time.Since(idx.lastUpdated) < idx.interval {
+func (idx *Index) RebuildCgroupIndex(cgroupID uint64) (bool, error) {
+	now := time.Now()
+	if missedAt, ok := idx.missed[cgroupID]; ok && now.Sub(missedAt) < idx.interval {
 		return false, nil
 	}
 
@@ -111,7 +112,17 @@ func (idx *Index) RebuildCgroupIndex() (bool, error) {
 		return false, err
 	}
 	idx.byInode = byInode
-	idx.lastUpdated = time.Now()
+
+	for id, missedAt := range idx.missed {
+		if now.Sub(missedAt) >= idx.interval {
+			delete(idx.missed, id)
+		}
+	}
+
+	if _, ok := byInode[cgroupID]; !ok {
+		idx.missed[cgroupID] = now
+	}
+
 	return true, nil
 }
 

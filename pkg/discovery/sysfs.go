@@ -10,8 +10,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
+
+const maxListID = 1 << 16
 
 func GetDeviceAddress(path string) (string, string, error) {
 	devicePath := filepath.Join(path, "device")
@@ -70,4 +73,60 @@ func ReadNumaNode(deviceSysfsPath string) string {
 		return "-1"
 	}
 	return strings.TrimSpace(string(data))
+}
+
+func ParseIDList(list string) ([]int, error) {
+	list = strings.TrimSpace(list)
+	if list == "" {
+		return nil, nil
+	}
+
+	var ids []int
+	for _, part := range strings.Split(list, ",") {
+		first, last, isRange := strings.Cut(part, "-")
+
+		start, err := strconv.Atoi(first)
+		if err != nil {
+			return nil, fmt.Errorf("invalid id %q in list %q", first, list)
+		}
+
+		end := start
+		if isRange {
+			end, err = strconv.Atoi(last)
+			if err != nil {
+				return nil, fmt.Errorf("invalid id %q in list %q", last, list)
+			}
+		}
+
+		if start < 0 || end < start || end >= maxListID {
+			return nil, fmt.Errorf("invalid range %q in list %q", part, list)
+		}
+
+		for id := start; id <= end; id++ {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids, nil
+}
+
+func ReadNodesWithCPUs(nodePath string) (map[int]bool, error) {
+	path := filepath.Join(nodePath, "has_cpu")
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", path, err)
+	}
+
+	ids, err := ParseIDList(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", path, err)
+	}
+
+	nodes := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		nodes[id] = true
+	}
+
+	return nodes, nil
 }

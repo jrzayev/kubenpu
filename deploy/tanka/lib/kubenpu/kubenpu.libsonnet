@@ -25,6 +25,8 @@
       sysfsAccelPath: '/sys/class/accel',
       cgroupRootPath: '/sys/fs/cgroup',
       criSocketPath: '/run/containerd/containerd.sock',
+      schedExt: 0,
+      schedHintTTLSeconds: 30,
     },
 
     mountAccel: false,
@@ -122,6 +124,8 @@
     KUBENPU_SYSFS_ACCEL_PATH: c.config.sysfsAccelPath,
     KUBENPU_CGROUP_ROOT_PATH: c.config.cgroupRootPath,
     KUBENPU_CRI_SOCKET_PATH: c.config.criSocketPath,
+    KUBENPU_SCHED_EXT: c.config.schedExt,
+    KUBENPU_SCHED_HINT_TTL: c.config.schedHintTTLSeconds,
   },
 
   local mount(name, path) = { name: name, mountPath: path, readOnly: true },

@@ -36,7 +36,7 @@ cgroup_id 117316
       → default / ffmpeg-vaapi-test / ffmpeg
 ```
 
-The cgroup index is rebuilt on a miss, not on a timer a pod created after
+The cgroup index is rebuilt on a miss, not on a timer: a pod created after
 startup is picked up within one event.
 
 This works identically across vendors because ioctl **numbers** are frozen uAPI.
@@ -60,6 +60,50 @@ Intel UHD 620 a workload with 4× more submissions used 7× less device time.
 Counting starts with the agent, not with the pod. Anything a pod did before
 that is missing, mostly `kind="alloc"`, which happens once at startup. The same
 applies after every DaemonSet rollout.
+
+## sched_ext placement hints
+
+Optional and off by default. On a node with more than one NUMA node, the agent
+can load a `sched_ext` scheduler that runs each process on CPUs local to the
+accelerator it uses, without changing the application.
+
+```
+ffmpeg: submit, alloc or wait on 226:128
+  └─ second fentry program on drm_ioctl
+       └─ hints[tgid] ← {numa_node of 226:128, now}
+            └─ sched_ext, every wakeup of any ffmpeg thread
+                 ├─ hint younger than KUBENPU_SCHED_HINT_TTL → idle CPU on that node,
+                 │                                             else any idle CPU,
+                 │                                             else queue on that node
+                 └─ no hint                                   → kernel default idle CPU,
+                                                                else queue on the current node
+```
+
+Each node has one vtime-ordered queue shared by all tasks, so fairness between
+hinted and other tasks is kept. A hint does not hold a task back while a CPU
+is idle: if the accelerator's node is busy, the task runs elsewhere and counts
+as `hint_spill`, and any CPU that runs out of work takes queued tasks from
+other nodes.
+
+Enable it with `config.schedExt=1` in Helm, the `components/sched-ext`
+Kustomize component, or `KUBENPU_SCHED_EXT=1`.
+
+The agent does not load the scheduler when fewer than two NUMA nodes have CPUs,
+when no supported device reports a NUMA node, or when another `sched_ext`
+scheduler is active. It logs the reason and keeps exporting metrics. If the
+kernel stops the scheduler, for example after CPU hotplug or a stall, the node
+falls back to the default scheduler and the agent logs the exit reason.
+
+While it is loaded, every `SCHED_NORMAL` task on the node runs under it, and
+cgroup `cpu.max` and `cpu.weight` are not enforced: pod CPU limits and requests
+have no effect on CPU time.
+
+```
+kubenpu_sched_ext_enabled
+kubenpu_sched_ext_events_total{event="hint_idle|hint_spill|hint_queued|direct|queued|steal"}
+```
+
+Requires Linux 6.15+ with `CONFIG_SCHED_CLASS_EXT=y`.
 
 ## Quick test
 
@@ -143,8 +187,8 @@ Set `serviceMonitor.enabled=true` if you run the Prometheus Operator.
 kubectl apply -k deploy/kustomize/base
 ```
 
-Optional components: `deploy/kustomize/components/servicemonitor` and
-`deploy/kustomize/components/accel`.
+Optional components: `deploy/kustomize/components/servicemonitor`,
+`deploy/kustomize/components/accel` and `deploy/kustomize/components/sched-ext`.
 
 #### Grafana Tanka
 
@@ -196,8 +240,6 @@ Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header.
   (`habanalabs`). Both drivers go through `drm_ioctl`.
 - TPUs and other accelerators whose drivers do not use `drm_ioctl`. This needs
   a different hook and is still being researched.
-- `sched_ext` placement hints: run each task on CPUs close to the
-  accelerator it uses, without changing the application.
 - BPF LSM, so KubeNPU could also allow or block a pod's access to a
   device, not only observe it.
 
