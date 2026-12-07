@@ -43,13 +43,14 @@ type bpfSchedExitInfo struct {
 type bpfSchedStat uint32
 
 const (
-	bpfSchedStatSCHED_STAT_HINT_IDLE   bpfSchedStat = 0
-	bpfSchedStatSCHED_STAT_HINT_SPILL  bpfSchedStat = 1
-	bpfSchedStatSCHED_STAT_HINT_QUEUED bpfSchedStat = 2
-	bpfSchedStatSCHED_STAT_DIRECT      bpfSchedStat = 3
-	bpfSchedStatSCHED_STAT_QUEUED      bpfSchedStat = 4
-	bpfSchedStatSCHED_STAT_STEAL       bpfSchedStat = 5
-	bpfSchedStatSCHED_STAT_MAX         bpfSchedStat = 6
+	bpfSchedStatSCHED_STAT_HINT_IDLE    bpfSchedStat = 0
+	bpfSchedStatSCHED_STAT_HINT_SPILL   bpfSchedStat = 1
+	bpfSchedStatSCHED_STAT_HINT_QUEUED  bpfSchedStat = 2
+	bpfSchedStatSCHED_STAT_DIRECT       bpfSchedStat = 3
+	bpfSchedStatSCHED_STAT_QUEUED       bpfSchedStat = 4
+	bpfSchedStatSCHED_STAT_STEAL        bpfSchedStat = 5
+	bpfSchedStatSCHED_STAT_HINT_MIGRATE bpfSchedStat = 6
+	bpfSchedStatSCHED_STAT_MAX          bpfSchedStat = 7
 )
 
 type bpfTaskHint struct {

@@ -83,7 +83,9 @@ Each node has one vtime-ordered queue shared by all tasks, so fairness between
 hinted and other tasks is kept. A hint does not hold a task back while a CPU
 is idle: if the accelerator's node is busy, the task runs elsewhere and counts
 as `hint_spill`, and any CPU that runs out of work takes queued tasks from
-other nodes.
+other nodes. A hinted task that keeps running on another node without sleeping
+moves to an idle CPU on the accelerator's node when its slice ends
+(`hint_migrate`).
 
 Enable it with `config.schedExt=1` in Helm, the `components/sched-ext`
 Kustomize component, or `KUBENPU_SCHED_EXT=1`.
@@ -100,7 +102,7 @@ have no effect on CPU time.
 
 ```
 kubenpu_sched_ext_enabled
-kubenpu_sched_ext_events_total{event="hint_idle|hint_spill|hint_queued|direct|queued|steal"}
+kubenpu_sched_ext_events_total{event="hint_idle|hint_spill|hint_queued|hint_migrate|direct|queued|steal"}
 ```
 
 Requires Linux 6.15+ with `CONFIG_SCHED_CLASS_EXT=y`.

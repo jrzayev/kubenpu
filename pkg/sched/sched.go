@@ -25,12 +25,13 @@ const (
 var ErrClosed = errors.New("sched_ext scheduler is closed")
 
 var statNames = map[bpfSchedStat]string{
-	bpfSchedStatSCHED_STAT_HINT_IDLE:   "hint_idle",
-	bpfSchedStatSCHED_STAT_HINT_SPILL:  "hint_spill",
-	bpfSchedStatSCHED_STAT_HINT_QUEUED: "hint_queued",
-	bpfSchedStatSCHED_STAT_DIRECT:      "direct",
-	bpfSchedStatSCHED_STAT_QUEUED:      "queued",
-	bpfSchedStatSCHED_STAT_STEAL:       "steal",
+	bpfSchedStatSCHED_STAT_HINT_IDLE:    "hint_idle",
+	bpfSchedStatSCHED_STAT_HINT_SPILL:   "hint_spill",
+	bpfSchedStatSCHED_STAT_HINT_QUEUED:  "hint_queued",
+	bpfSchedStatSCHED_STAT_DIRECT:       "direct",
+	bpfSchedStatSCHED_STAT_QUEUED:       "queued",
+	bpfSchedStatSCHED_STAT_STEAL:        "steal",
+	bpfSchedStatSCHED_STAT_HINT_MIGRATE: "hint_migrate",
 }
 
 type Options struct {

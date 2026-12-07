@@ -46,6 +46,7 @@ enum sched_stat {
   SCHED_STAT_DIRECT,
   SCHED_STAT_QUEUED,
   SCHED_STAT_STEAL,
+  SCHED_STAT_HINT_MIGRATE,
   SCHED_STAT_MAX,
 };
 
@@ -260,6 +261,22 @@ void BPF_STRUCT_OPS(kubenpu_enqueue, struct task_struct *p, u64 enq_flags) {
     return;
   }
 
+  if (enq_flags & SCX_ENQ_LAST) {
+    node = task_hint_node(p);
+    cpu = scx_bpf_task_cpu(p);
+    if (node >= 0 && cpu_node(cpu) != node) {
+      cpu = pick_hint_cpu(p, cpu, node);
+      if (cpu >= 0) {
+        stat_inc(SCHED_STAT_HINT_MIGRATE);
+        scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | cpu, SLICE_NS, enq_flags);
+        scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
+        return;
+      }
+    }
+    scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, SLICE_NS, enq_flags);
+    return;
+  }
+
   node = task_hint_node(p);
   if (node >= 0) {
     stat_inc(SCHED_STAT_HINT_QUEUED);
@@ -394,7 +411,7 @@ struct sched_ext_ops kubenpu_ops = {
   .enable = (void *)kubenpu_enable,
   .init = (void *)kubenpu_init,
   .exit = (void *)kubenpu_exit,
-  .flags = SCX_OPS_BUILTIN_IDLE_PER_NODE,
+  .flags = SCX_OPS_BUILTIN_IDLE_PER_NODE | SCX_OPS_ENQ_LAST,
   .timeout_ms = 10000,
   .name = "kubenpu",
 };
