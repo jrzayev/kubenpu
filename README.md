@@ -253,10 +253,8 @@ Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header.
 ## Roadmap
 
 - Validate `qaic`, `habanalabs`, `xe`, `amdxdna` and `amdgpu` on real hardware.
-- arm64 builds, for edge NPUs such as Rockchip RK3588 (`rocket`) and
-  Arm Ethos-U (`ethosu`). Both drivers go through `drm_ioctl`.
-- TPUs and other accelerators whose drivers do not use `drm_ioctl`. This needs
-  a different hook and is still being researched.
+- Google TPU. Its driver does not use `drm_ioctl`, so it needs a different
+  hook. This is still being researched.
 - BPF LSM, so KubeNPU could also allow or block a pod's access to a
   device, not only observe it.
 
