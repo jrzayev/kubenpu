@@ -2,7 +2,6 @@
 
 [![ci](https://github.com/jrzayev/kubenpu/actions/workflows/ci.yml/badge.svg)](https://github.com/jrzayev/kubenpu/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/jrzayev/kubenpu)](https://github.com/jrzayev/kubenpu/releases)
-[![go report](https://goreportcard.com/badge/github.com/jrzayev/kubenpu)](https://goreportcard.com/report/github.com/jrzayev/kubenpu)
 [![license](https://img.shields.io/github/license/jrzayev/kubenpu)](LICENSE)
 
 **Per-pod visibility into NPU and accelerator usage on Kubernetes.**
