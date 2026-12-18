@@ -36,6 +36,14 @@ type Event struct {
 }
 
 func NewLoader(debug bool) (*Loader, error) {
+	return newLoader(debug, false)
+}
+
+func NewTraceLoader(debug bool) (*Loader, error) {
+	return newLoader(debug, true)
+}
+
+func newLoader(debug, traceAll bool) (*Loader, error) {
 	err := CheckKernel()
 	if err != nil {
 		return nil, err
@@ -57,7 +65,23 @@ func NewLoader(debug bool) (*Loader, error) {
 		}
 	}
 
-	if err := loadBpfObjects(&l.bpfObjects, opt); err != nil {
+	spec, specErr := loadBpf()
+	if specErr != nil {
+		return nil, fmt.Errorf("failed to load bpf spec: %w", specErr)
+	}
+
+	if traceAll {
+		v, ok := spec.Variables[bpfVarTraceAll]
+		if !ok {
+			return nil, errors.New("trace_all variable not found in bpf spec")
+		}
+
+		if err := v.Set(uint8(1)); err != nil {
+			return nil, fmt.Errorf("failed to set trace_all: %w", err)
+		}
+	}
+
+	if err := spec.LoadAndAssign(&l.bpfObjects, opt); err != nil {
 		var verifierErr *ebpf.VerifierError
 		if errors.As(err, &verifierErr) {
 			return nil, verifierErr

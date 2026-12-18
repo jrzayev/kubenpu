@@ -46,6 +46,7 @@ const (
 	bpfMapEvents        = "events"
 	bpfMapIoctls        = "ioctls"
 	bpfProgKubenpuIoctl = "kubenpu_ioctl"
+	bpfVarTraceAll      = "trace_all"
 	bpfVarUnusedEvent   = "unused_event"
 )
 
@@ -108,6 +109,7 @@ type bpfMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfVariableSpecs struct {
+	TraceAll    *ebpf.VariableSpec `ebpf:"trace_all"`
 	UnusedEvent *ebpf.VariableSpec `ebpf:"unused_event"`
 }
 
@@ -150,6 +152,7 @@ func (m *bpfMaps) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfVariables struct {
+	TraceAll    *ebpf.Variable `ebpf:"trace_all"`
 	UnusedEvent *ebpf.Variable `ebpf:"unused_event"`
 }
 

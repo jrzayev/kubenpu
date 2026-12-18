@@ -157,6 +157,58 @@ for it yet.
 
 ![kubenpuctl devices showing a supported i915 iGPU](docs/images/kubenpuctl-devices-igpu-ffmpeg.png)
 
+### Testing a node without Kubernetes
+
+`kubenpuctl check` tells you whether the node can run the agent: kernel
+version, cgroup v2, BTF, the `drm_ioctl` hook and which devices have a vendor.
+Run it as root to also probe the eBPF features. It exits with an error if a
+check fails.
+
+```shell
+sudo ./bin/kubenpuctl check
+```
+
+```
+CHECK           STATUS  DETAIL
+kernel          ok      7.0.0-14-generic
+cgroup v2       ok      /sys/fs/cgroup
+kernel BTF      ok      /sys/kernel/btf/vmlinux
+drm_ioctl hook  ok      drm_ioctl found in drm module BTF
+bpf features    ok      fentry, ring buffer and bpf_ktime_get_tai_ns supported
+privileges      ok      root
+devices         ok      1 found, 1 supported
+
+DRIVER  VENDOR  ADDRESS       NODES          NUMA  STATUS
+i915    i915    0000:00:02.0  226:1,226:128  -1    ok
+```
+
+A device node under `/dev/accel` with a major number other than 261 is a
+warning: its driver registers its own character device and may not go
+through `drm_ioctl`.
+
+`kubenpuctl trace` loads the same eBPF program as the agent and counts ioctls
+per process for a few seconds. It needs root, but no cluster and no CRI. Start
+a workload on the device while it runs.
+
+```shell
+sudo ./bin/kubenpuctl trace --duration 15s
+```
+
+```
+PID    COMM    DEVICE        VENDOR  IOCTL  KIND    COUNT
+48211  ffmpeg  0000:00:02.0  i915    0x69   submit  1520
+48211  ffmpeg  0000:00:02.0  i915    0x6c   wait    1498
+48211  ffmpeg  0000:00:02.0  i915    0x5b   alloc   36
+
+DEVICE        VENDOR  SUBMIT  ALLOC  WAIT  UNMAPPED
+0000:00:02.0  i915    1520    36     1498  0
+```
+
+`--all` also counts the ioctls KubeNPU does not map, and devices without a
+vendor. Use it to check that a vendor's mapping matches what the userspace
+stack really calls. IOCTL numbers marked `(core)` are generic DRM ioctls shared
+by all drivers.
+
 ### Using your own vmlinux.h
 
 `bpf/vmlinux.h` is checked in and works on any kernel with BTF, since the
@@ -249,6 +301,8 @@ Use [DCGM exporter](https://github.com/NVIDIA/dcgm-exporter).
 ## Adding your hardware
 
 Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header.
+Then run `sudo kubenpuctl trace --all` with a real workload, to see which of
+those numbers the userspace stack calls.
 
 ## Roadmap
 

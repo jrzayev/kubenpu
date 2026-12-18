@@ -22,18 +22,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var discoveryPaths = discovery.Paths{
+	DriPath:        "/dev/dri",
+	AccelPath:      "/dev/accel",
+	SysfsDriPath:   "/sys/class/drm",
+	SysfsAccelPath: "/sys/class/accel",
+}
+
 var devicesCmd = &cobra.Command{
 	Use:   "devices",
 	Short: "Discover connected devices",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		paths := discovery.Paths{
-			DriPath:        "/dev/dri",
-			AccelPath:      "/dev/accel",
-			SysfsDriPath:   "/sys/class/drm",
-			SysfsAccelPath: "/sys/class/accel",
-		}
-
-		devices, err := discovery.Discover(paths)
+		devices, err := discovery.Discover(discoveryPaths)
 		if err != nil {
 			return err
 		}

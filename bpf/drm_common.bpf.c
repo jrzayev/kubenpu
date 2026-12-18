@@ -15,6 +15,8 @@ char LICENSE[] SEC("license") = "GPL";
 
 const struct event *unused_event __attribute__((unused));
 
+const volatile __u8 trace_all = 0;
+
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
   __uint(max_entries, MAX_ENTRIES_DEVICES);
@@ -58,8 +60,11 @@ int BPF_PROG(kubenpu_ioctl, struct file *filp, unsigned int cmd, unsigned long a
   __u32 nr = cmd & 0xFF;
 
   struct ioctl_key ikey = {.vendor_id = *devices_data, .nr = nr};
+  __u8 kind = KindUnknown;
   __u8 *ioctls_data = bpf_map_lookup_elem(&ioctls, &ikey);
-  if (!ioctls_data) {
+  if (ioctls_data) {
+    kind = *ioctls_data;
+  } else if (!trace_all) {
     return 0;
   }
 
@@ -79,7 +84,7 @@ int BPF_PROG(kubenpu_ioctl, struct file *filp, unsigned int cmd, unsigned long a
   poll_event->cmd = cmd;
   poll_event->minor = minor;
   poll_event->major = major;
-  poll_event->kind = *ioctls_data;
+  poll_event->kind = kind;
   poll_event->_pad[0] = 0;
   bpf_ringbuf_submit(poll_event, 0);
   return 0;
