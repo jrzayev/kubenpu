@@ -3,6 +3,7 @@
 [![ci](https://github.com/jrzayev/kubenpu/actions/workflows/ci.yml/badge.svg)](https://github.com/jrzayev/kubenpu/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/jrzayev/kubenpu)](https://github.com/jrzayev/kubenpu/releases)
 [![license](https://img.shields.io/github/license/jrzayev/kubenpu)](LICENSE)
+[![artifact hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kubenpu)](https://artifacthub.io/packages/search?repo=kubenpu)
 
 **Per-pod visibility into NPU and accelerator usage on Kubernetes.**
 

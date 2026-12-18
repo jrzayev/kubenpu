@@ -64,7 +64,7 @@ body:
     attributes:
       label: KubeNPU version
       description: Release tag or commit you built from.
-      placeholder: v0.1.5
+      placeholder: v0.2.0
     validations:
       required: true
 
