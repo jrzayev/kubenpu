@@ -224,6 +224,21 @@ Both kubelet cgroup drivers are supported: `kubepods.slice` under
 | `i915` | Intel iGPU            | submit, alloc, wait | validated | Intel UHD 620, `8086:5917` | 7.0, Ubuntu | k3s, containerd, cgroup v2, systemd driver | `ffmpeg`, `h264_vaapi` |
 | `i915` | Intel iGPU | submit, alloc, wait | validated | Intel UHD 620, `8086:5917` | 7.0, Ubuntu 26.04 (Proxmox KVM guest, VFIO) | kubeadm v1.37, containerd 2.2, cgroup v2, cgroupfs driver | `ffmpeg`, `h264_vaapi` |
 | `ivpu` | Intel NPU, Core Ultra | submit, alloc, wait | validated | Intel Arrow Lake NPU, `8086:ad1d` | 7.0, Ubuntu 24.04 (KVM guest, VFIO, `force_snoop=1`) | k3s, containerd, cgroup v2, systemd driver | OpenVINO `benchmark_app -d NPU` |
+| `qaic` | Qualcomm Cloud AI 100 | submit, alloc, wait | untested  | - | - | - | - |
+| `habanalabs` | Intel Gaudi | submit, wait | untested  | - | - | - | - |
+| `xe` | Intel GPU, Xe driver | submit, alloc, wait | untested  | - | - | - | - |
+| `amdxdna` | AMD Ryzen AI NPU | submit, alloc, wait | untested  | - | - | - | - |
+| `amdgpu` | AMD GPU | submit, alloc, wait | untested  | - | - | - | - |
+
+`qaic`, `habanalabs` and `amdxdna` devices only have a `/dev/accel` node:
+enable `mountAccel=true` in Helm or the `components/accel` Kustomize
+component, otherwise they are not found.
+
+`habanalabs` has no `alloc`: one ioctl, `HL_MEMORY`, allocates, frees and maps
+memory, so its number alone cannot tell them apart.
+
+`amdgpu` covers Vulkan, OpenGL and VA-API. ROCm and HIP go through
+`/dev/kfd`, not `drm_ioctl`, so they are not counted.
 
 
 ## NVIDIA is not supported
@@ -237,9 +252,9 @@ Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header.
 
 ## Roadmap
 
-- More hardware, starting with accelerators used in production, such as
-  Qualcomm Cloud AI 100 (`qaic`, available on AWS DL2q) and Intel Gaudi
-  (`habanalabs`). Both drivers go through `drm_ioctl`.
+- Validate `qaic`, `habanalabs`, `xe`, `amdxdna` and `amdgpu` on real hardware.
+- arm64 builds, for edge NPUs such as Rockchip RK3588 (`rocket`) and
+  Arm Ethos-U (`ethosu`). Both drivers go through `drm_ioctl`.
 - TPUs and other accelerators whose drivers do not use `drm_ioctl`. This needs
   a different hook and is still being researched.
 - BPF LSM, so KubeNPU could also allow or block a pod's access to a
