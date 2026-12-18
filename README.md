@@ -4,7 +4,7 @@
 
 KubeNPU counts accelerator calls per pod with eBPF and exports them to Prometheus.
 
-![Per-pod ioctl counters for an ffmpeg pod on an Intel iGPU](docs/images/metrics-igpu-ffmpeg.png)
+![Per-pod ioctl counters for an ffmpeg pod on an Intel iGPU](docs/metrics-igpu-ffmpeg.png)
 
 ## How it works
 
@@ -155,7 +155,7 @@ This reads sysfs only and needs no privileges. If your device shows up with
 `-` in the VENDOR column, KubeNPU found the hardware but has no implementation
 for it yet.
 
-![kubenpuctl devices showing a supported i915 iGPU](docs/images/kubenpuctl-devices-igpu-ffmpeg.png)
+![kubenpuctl devices showing a supported i915 iGPU](docs/kubenpuctl-devices-igpu-ffmpeg.png)
 
 ### Testing a node without Kubernetes
 
