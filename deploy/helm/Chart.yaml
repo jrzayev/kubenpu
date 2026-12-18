@@ -18,3 +18,11 @@ keywords:
 maintainers:
   - name: Javid Rzayev
     url: https://github.com/jrzayev
+annotations:
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/jrzayev/kubenpu#readme
+    - name: Grafana dashboard
+      url: https://github.com/jrzayev/kubenpu/blob/main/deploy/helm/dashboards/kubenpu.json

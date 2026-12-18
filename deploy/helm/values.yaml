@@ -42,6 +42,13 @@ serviceMonitor:
   relabelings: []
   metricRelabelings: []
 
+grafanaDashboard:
+  enabled: false
+  namespace: ""
+  labels:
+    grafana_dashboard: "1"
+  annotations: {}
+
 securityContext:
   runAsUser: 0
   runAsNonRoot: false

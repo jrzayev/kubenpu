@@ -232,8 +232,11 @@
             path: '/metrics',
             interval: c.serviceMonitor.interval,
             scrapeTimeout: c.serviceMonitor.scrapeTimeout,
+            honorLabels: true,
+            relabelings: [
+              { sourceLabels: ['__meta_kubernetes_pod_node_name'], targetLabel: 'node' },
+            ] + c.serviceMonitor.relabelings,
           }
-          + (if std.length(c.serviceMonitor.relabelings) > 0 then { relabelings: c.serviceMonitor.relabelings } else {})
           + (if std.length(c.serviceMonitor.metricRelabelings) > 0 then { metricRelabelings: c.serviceMonitor.metricRelabelings } else {}),
         ],
       },

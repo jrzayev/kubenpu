@@ -1,0 +1,108 @@
+name: Hardware report
+description: Tell us whether KubeNPU works on your accelerator
+title: "[hardware] "
+labels: ["hardware"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing KubeNPU on your hardware. Reports for devices marked
+        untested in the README are the most useful: Intel Xe, Intel Gaudi, AMD
+        GPUs, AMD Ryzen AI and Qualcomm Cloud AI 100.
+
+        You do not need a Kubernetes cluster. Build `kubenpuctl` with
+        `make build-kubenpuctl` and run the two commands below on the machine
+        with the device.
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works, counts look right
+        - Partly works, some counts missing or wrong
+        - Does not work
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      description: Device name and PCI ID from `lspci -nn`.
+      placeholder: Intel Arc B580, 8086:e20b
+    validations:
+      required: true
+
+  - type: dropdown
+    id: driver
+    attributes:
+      label: Driver
+      options:
+        - i915
+        - xe
+        - intel_vpu (ivpu)
+        - habanalabs
+        - amdgpu
+        - amdxdna
+        - qaic
+        - other
+    validations:
+      required: true
+
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel and distribution
+      description: Output of `uname -r` and the distribution.
+      placeholder: 7.0.0-14-generic, Ubuntu 26.04
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: KubeNPU version
+      description: Release tag or commit you built from.
+      placeholder: v0.1.5
+    validations:
+      required: true
+
+  - type: input
+    id: workload
+    attributes:
+      label: Workload
+      description: What used the device while you ran trace.
+      placeholder: ffmpeg -hwaccel vaapi, OpenVINO benchmark_app -d NPU, vLLM
+    validations:
+      required: true
+
+  - type: textarea
+    id: check
+    attributes:
+      label: kubenpuctl check
+      description: Output of `sudo ./bin/kubenpuctl check`.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: trace
+    attributes:
+      label: kubenpuctl trace --all
+      description: Output of `sudo ./bin/kubenpuctl trace --all --duration 30s` while the workload runs.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: kubernetes
+    attributes:
+      label: Kubernetes (optional)
+      description: If you also ran the agent in a cluster, the distribution, container runtime and a few lines of `kubenpu_ioctl_total`.
+      render: text
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else

@@ -1,10 +1,41 @@
 # KubeNPU
 
+[![ci](https://github.com/jrzayev/kubenpu/actions/workflows/ci.yml/badge.svg)](https://github.com/jrzayev/kubenpu/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/jrzayev/kubenpu)](https://github.com/jrzayev/kubenpu/releases)
+[![go report](https://goreportcard.com/badge/github.com/jrzayev/kubenpu)](https://goreportcard.com/report/github.com/jrzayev/kubenpu)
+[![license](https://img.shields.io/github/license/jrzayev/kubenpu)](LICENSE)
+
 **Per-pod visibility into NPU and accelerator usage on Kubernetes.**
 
 KubeNPU counts accelerator calls per pod with eBPF and exports them to Prometheus.
 
 ![Per-pod ioctl counters for an ffmpeg pod on an Intel iGPU](docs/metrics-igpu-ffmpeg.png)
+
+```shell
+helm install kubenpu oci://ghcr.io/jrzayev/charts/kubenpu \
+  -n kubenpu --create-namespace
+```
+
+For NPUs and other devices under `/dev/accel`, add `--set mountAccel=true`; the
+agent then needs `/dev/accel` to exist on every node it runs on. On k3s, add
+`--set config.criSocketPath=/run/k3s/containerd/containerd.sock`.
+
+**Hardware:** Intel iGPU (`i915`) and Intel NPU (`ivpu`) are validated. Intel
+Xe GPUs (`xe`), Intel Gaudi (`habanalabs`), AMD GPUs (`amdgpu`), AMD Ryzen AI
+NPUs (`amdxdna`) and Qualcomm Cloud AI 100 (`qaic`) are supported but not yet
+tested on real hardware. See [Tested Hardware](#tested-hardware).
+
+## Why not something else
+
+| tool | what it shows | missing |
+|------|---------------|---------|
+| `intel_gpu_top`, `amdgpu_top`, `nvtop` | usage per device or per host process | no pod, namespace or container |
+| DRM fdinfo (`/proc/<pid>/fdinfo`) | per-process engine time, for some drivers | no pod mapping, and `qaic` and `habanalabs` do not implement it |
+| vendor exporters, such as DCGM or the Gaudi exporter | usage per device | a shared device is not split per pod, and each covers one vendor |
+| Kubernetes device plugins | which pod got which device | no usage at all |
+
+KubeNPU attributes every accelerator call to the pod that made it, for every
+vendor whose driver goes through `drm_ioctl`, with one DaemonSet.
 
 ## How it works
 
@@ -52,7 +83,8 @@ kubenpu_cgroup_index_rebuilds_total
 ```
 
 `device` is the PCI address, which survives reboots. `card1` does not, because
-its minor number can change. The node name is in `kubenpu_device_info`.
+its minor number can change. When scraped through the ServiceMonitor, every
+series also has a `node` label.
 
 Counts are exact, never estimated. They are call counts, not utilization: on
 Intel UHD 620 a workload with 4× more submissions used 7× less device time.
@@ -225,8 +257,10 @@ make build
 
 #### Helm
 ```shell
-helm install kubenpu deploy/helm -n kubenpu --create-namespace
+helm install kubenpu oci://ghcr.io/jrzayev/charts/kubenpu -n kubenpu --create-namespace
 ```
+
+From a clone, use `deploy/helm` instead of the `oci://` URL.
 
 ```shell
 kubectl -n kubenpu port-forward daemonset/kubenpu 8080:8080
@@ -253,6 +287,15 @@ tk apply environments/default
 ```
 
 Override `_config` in `environments/default/main.jsonnet`, same keys as Helm `values.yaml`.
+
+### Grafana dashboard
+
+[`deploy/helm/dashboards/kubenpu.json`](deploy/helm/dashboards/kubenpu.json)
+shows calls per pod and per device, the top pods and the agent's health. Import
+it in Grafana, or set `grafanaDashboard.enabled=true` in Helm to ship it as a
+ConfigMap for the Grafana sidecar (label `grafana_dashboard: "1"`, as in
+kube-prometheus-stack). Its node filter needs the `node` label that the
+ServiceMonitor adds.
 
 ## Requirements
 
@@ -303,6 +346,10 @@ Use [DCGM exporter](https://github.com/NVIDIA/dcgm-exporter).
 Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header.
 Then run `sudo kubenpuctl trace --all` with a real workload, to see which of
 those numbers the userspace stack calls.
+
+If you only want to report whether your hardware works, open a
+[hardware report](https://github.com/jrzayev/kubenpu/issues/new?template=hardware-report.yml).
+It asks for the output of `kubenpuctl check` and `kubenpuctl trace --all`.
 
 ## Roadmap
 
