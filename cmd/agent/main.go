@@ -30,6 +30,7 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/ivpu"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/qaic"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/xe"
+	"github.com/jrzayev/kubenpu/pkg/ivpujob"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
@@ -37,6 +38,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
+
+const ivpuVendor = "ivpu"
 
 type deviceNode struct {
 	major uint32
@@ -93,6 +96,8 @@ func main() {
 	}
 
 	deviceMap := make(map[deviceNode]deviceMeta)
+	var statsDevices []statsDevice
+	hasIvpu := false
 
 	for _, device := range devices {
 		vendor := hw.GetVendor(device)
@@ -102,6 +107,10 @@ func main() {
 		}
 
 		vendorID := hw.GetVendorID(vendor.Name())
+		statsDevices = append(statsDevices, statsDevice{device: device, vendor: vendor})
+		if vendor.Name() == ivpuVendor {
+			hasIvpu = true
+		}
 
 		collector.SetDeviceInfo(
 			device.PciAddress,
@@ -126,18 +135,31 @@ func main() {
 			}
 		}
 
-		kinds := vendor.Ioctls()
-		for key, val := range kinds {
-			err = l.AddIoctl(vendorID, key, uint8(val))
-			if err != nil {
-				log.Fatal(err)
-			}
+		err = l.AddVendorIoctls(vendorID, vendor)
+		if err != nil {
+			log.Fatal(err)
 		}
 	}
 
 	err = l.Attach()
 	if err != nil {
 		log.Fatal(err)
+	}
+
+	var jobs *ivpujob.Tracer
+	if hasIvpu {
+		tracer, terr := ivpujob.New(*debugFlag)
+		if terr != nil {
+			log.Printf("ivpu: job time not available: %v", terr)
+		} else {
+			jobs = tracer
+
+			defer func(t *ivpujob.Tracer) {
+				if cerr := t.Close(); cerr != nil {
+					log.Print(cerr)
+				}
+			}(tracer)
+		}
 	}
 
 	p, err := podmap.NewPodMap(appConfig.CgroupRootPath, appConfig.CriSocketPath,
@@ -147,7 +169,16 @@ func main() {
 	}
 
 	collector.SetCgroupIndexRebuildsSource(p.CgroupIndexRebuilds)
-	collector.SetKernelDroppedSource(l.DroppedEvents)
+	droppedSources := []func() (uint64, error){l.DroppedEvents}
+	skippedSources := []func() (uint64, error){l.SkippedEvents}
+	if jobs != nil {
+		droppedSources = append(droppedSources, jobs.DroppedEvents)
+		skippedSources = append(skippedSources, jobs.SkippedEvents)
+	}
+	collector.SetKernelDroppedSource(sumSources(droppedSources))
+	collector.SetKernelSkippedSource(sumSources(skippedSources))
+	collector.SetDeviceStatsSource(newDeviceStatsReader(statsDevices).Read)
+	collector.SetTAIOffsetSource(taiOffset)
 
 	defer func(podMap *podmap.PodMap) {
 		if cerr := podMap.Close(); cerr != nil {
@@ -228,59 +259,66 @@ func main() {
 		if err := l.CloseReader(); err != nil {
 			log.Printf("Error closing ring buffer reader: %v", err)
 		}
+
+		if jobs != nil {
+			if err := jobs.CloseReader(); err != nil {
+				log.Printf("Error closing job ring buffer reader: %v", err)
+			}
+		}
 	}()
 
-	queue := make(chan loader.Event, appConfig.QueueSize)
-	var workers sync.WaitGroup
+	pruneCtx, stopPrune := context.WithCancel(context.Background())
+	defer stopPrune()
+	go pruneSeries(pruneCtx, collector, p.ListContainers)
 
-	lookupErrors := newRateLimitedLogger(errorLogInterval)
+	queue := make(chan queueItem, appConfig.QueueSize)
+	var workers sync.WaitGroup
+	var readers sync.WaitGroup
+
+	events := &pipeline{
+		devices:       deviceMap,
+		collector:     collector,
+		containerInfo: p.ContainerInfo,
+		lookupErrors:  newRateLimitedLogger(errorLogInterval),
+	}
 	readErrors := newRateLimitedLogger(errorLogInterval)
+
+	enqueue := func(item queueItem) {
+		select {
+		case queue <- item:
+		default:
+			collector.IncEventsDropped(metrics.ReasonQueueFull)
+		}
+	}
 
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
 
-		for event := range queue {
-			device, ok := deviceMap[deviceNode{
-				major: uint32(event.Major),
-				minor: event.Minor,
-			}]
-			if !ok {
-				collector.IncEventsDropped(metrics.ReasonDeviceUnknown)
-				continue
-			}
-
-			cI, err := p.ContainerInfo(event.CgroupID)
-			if errors.Is(err, podmap.ErrNotPod) {
-				collector.IncEventsDropped(metrics.ReasonNotPod)
-				continue
-			}
-
-			if errors.Is(err, podmap.ErrNotIndexed) {
-				collector.IncEventsDropped(metrics.ReasonNotIndexed)
-				continue
-			}
-
-			if errors.Is(err, podmap.ErrContainerNotFound) {
-				collector.IncEventsDropped(metrics.ReasonContainerNotFound)
-				continue
-			}
-
-			if err != nil {
-				lookupErrors.Print(err)
-				continue
-			}
-
-			collector.IncIoctl(
-				cI.Namespace,
-				cI.PodName,
-				cI.ContainerName,
-				device.pciAddress,
-				device.vendor,
-				hw.Kind(event.Kind).String(),
-			)
+		for item := range queue {
+			events.handle(item)
 		}
 	}()
+
+	if jobs != nil {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+
+			for {
+				event, rerr := jobs.ReadEvent()
+				if errors.Is(rerr, ringbuf.ErrClosed) {
+					return
+				}
+				if rerr != nil {
+					readErrors.Print(rerr)
+					continue
+				}
+
+				enqueue(queueItem{job: event, isJob: true})
+			}
+		}()
+	}
 
 	fmt.Println("Starting agent")
 
@@ -294,13 +332,10 @@ func main() {
 			continue
 		}
 
-		select {
-		case queue <- event:
-		default:
-			collector.IncEventsDropped(metrics.ReasonQueueFull)
-		}
+		enqueue(queueItem{ioctl: event})
 	}
 
+	readers.Wait()
 	close(queue)
 	workers.Wait()
 }

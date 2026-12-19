@@ -60,7 +60,11 @@ func TestMetricsEndpoint(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	c := NewCollector()
 	reg.MustRegister(c)
-	c.IncIoctl("default", "pod-a", "app", "0000:00:02.0", "i915", "submit")
+	c.RecordIoctl(Target{
+		Container: Container{Namespace: "default", Pod: "pod-a", Name: "app"},
+		Device:    "0000:00:02.0",
+		Vendor:    "i915",
+	}, IoctlCall{Kind: "submit"})
 
 	s := NewServer("127.0.0.1:0", nil, reg)
 

@@ -6,6 +6,7 @@ package metrics
 
 import (
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -16,7 +17,9 @@ const (
 	ReasonNotIndexed        = "not_indexed"
 	ReasonContainerNotFound = "container_not_found"
 	ReasonQueueFull         = "queue_full"
+	ReasonLookupError       = "lookup_error"
 	ReasonRingbufFull       = "ringbuf_full"
+	ReasonProgramSkipped    = "program_skipped"
 )
 
 var dropReasons = []string{
@@ -25,15 +28,55 @@ var dropReasons = []string{
 	ReasonNotIndexed,
 	ReasonContainerNotFound,
 	ReasonQueueFull,
+	ReasonLookupError,
 }
 
-type key struct {
-	namespace string
-	pod       string
-	container string
-	device    string
-	vendor    string
-	kind      string
+var durationBuckets = []float64{0.00001, 0.0001, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5}
+
+type Container struct {
+	Namespace string
+	Pod       string
+	Name      string
+}
+
+type Target struct {
+	Container Container
+	Device    string
+	Vendor    string
+}
+
+type IoctlCall struct {
+	Kind       string
+	Errno      string
+	Duration   time.Duration
+	AllocBytes uint64
+	SubmitTAI  uint64
+}
+
+type DeviceStats struct {
+	Device          string
+	Vendor          string
+	Busy            time.Duration
+	MemoryUsedBytes uint64
+	HasBusy         bool
+	HasMemoryUsed   bool
+}
+
+type kindSeries struct {
+	count       uint64
+	errors      map[string]uint64
+	durationSum time.Duration
+	buckets     []uint64
+}
+
+type targetSeries struct {
+	kinds         map[string]*kindSeries
+	allocBytes    uint64
+	lastSubmitTAI uint64
+	jobInflight   time.Duration
+	hasAlloc      bool
+	hasSubmit     bool
+	hasJob        bool
 }
 
 type deviceKey struct {
@@ -47,15 +90,26 @@ type deviceKey struct {
 type Collector struct {
 	mu sync.Mutex
 
-	ioctlTotal         map[key]uint64
+	targets            map[Target]*targetSeries
+	absentSince        map[Container]time.Time
 	eventsDroppedTotal map[string]uint64
 	deviceInfo         map[deviceKey]struct{}
 
 	cgroupIndexRebuildsSource func() uint64
 	kernelDroppedSource       func() (uint64, error)
+	kernelSkippedSource       func() (uint64, error)
 	schedExtSource            func() (bool, map[string]uint64)
+	deviceStatsSource         func() []DeviceStats
+	taiOffsetSource           func() (time.Duration, error)
 
 	ioctlDesc           *prometheus.Desc
+	ioctlErrorsDesc     *prometheus.Desc
+	ioctlDurationDesc   *prometheus.Desc
+	allocBytesDesc      *prometheus.Desc
+	lastSubmitDesc      *prometheus.Desc
+	jobInflightDesc     *prometheus.Desc
+	deviceBusyDesc      *prometheus.Desc
+	deviceMemoryDesc    *prometheus.Desc
 	eventsDroppedDesc   *prometheus.Desc
 	cgroupRebuildsDesc  *prometheus.Desc
 	deviceInfoDesc      *prometheus.Desc
@@ -70,7 +124,8 @@ func NewCollector() *Collector {
 	}
 
 	return &Collector{
-		ioctlTotal:         make(map[key]uint64),
+		targets:            make(map[Target]*targetSeries),
+		absentSince:        make(map[Container]time.Time),
 		eventsDroppedTotal: dropped,
 		deviceInfo:         make(map[deviceKey]struct{}),
 
@@ -78,6 +133,48 @@ func NewCollector() *Collector {
 			"kubenpu_ioctl_total",
 			"Total number of ioctls",
 			[]string{"namespace", "pod", "container", "device", "vendor", "kind"},
+			nil,
+		),
+		ioctlErrorsDesc: prometheus.NewDesc(
+			"kubenpu_ioctl_errors_total",
+			"Total number of ioctls that returned an error",
+			[]string{"namespace", "pod", "container", "device", "vendor", "kind", "errno"},
+			nil,
+		),
+		ioctlDurationDesc: prometheus.NewDesc(
+			"kubenpu_ioctl_duration_seconds",
+			"Time spent inside ioctls",
+			[]string{"namespace", "pod", "container", "device", "vendor", "kind"},
+			nil,
+		),
+		allocBytesDesc: prometheus.NewDesc(
+			"kubenpu_alloc_bytes_total",
+			"Total bytes requested by successful alloc ioctls",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		lastSubmitDesc: prometheus.NewDesc(
+			"kubenpu_last_submit_timestamp_seconds",
+			"Unix time of the last successful submit",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		jobInflightDesc: prometheus.NewDesc(
+			"kubenpu_job_inflight_seconds_total",
+			"Total time between submit and completion of finished device jobs",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		deviceBusyDesc: prometheus.NewDesc(
+			"kubenpu_device_busy_seconds_total",
+			"Total time the device spent executing jobs",
+			[]string{"device", "vendor"},
+			nil,
+		),
+		deviceMemoryDesc: prometheus.NewDesc(
+			"kubenpu_device_memory_used_bytes",
+			"Device memory in use",
+			[]string{"device", "vendor"},
 			nil,
 		),
 		eventsDroppedDesc: prometheus.NewDesc(
@@ -115,6 +212,13 @@ func NewCollector() *Collector {
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.ioctlDesc
+	ch <- c.ioctlErrorsDesc
+	ch <- c.ioctlDurationDesc
+	ch <- c.allocBytesDesc
+	ch <- c.lastSubmitDesc
+	ch <- c.jobInflightDesc
+	ch <- c.deviceBusyDesc
+	ch <- c.deviceMemoryDesc
 	ch <- c.eventsDroppedDesc
 	ch <- c.cgroupRebuildsDesc
 	ch <- c.deviceInfoDesc
@@ -123,22 +227,12 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	c.collectDeviceStats(ch)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for k, value := range c.ioctlTotal {
-		ch <- prometheus.MustNewConstMetric(
-			c.ioctlDesc,
-			prometheus.CounterValue,
-			float64(value),
-			k.namespace,
-			k.pod,
-			k.container,
-			k.device,
-			k.vendor,
-			k.kind,
-		)
-	}
+	c.collectTargets(ch)
 
 	for reason, value := range c.eventsDroppedTotal {
 		ch <- prometheus.MustNewConstMetric(
@@ -149,17 +243,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		)
 	}
 
-	if c.kernelDroppedSource != nil {
-		lost, err := c.kernelDroppedSource()
-		if err == nil {
-			ch <- prometheus.MustNewConstMetric(
-				c.eventsDroppedDesc,
-				prometheus.CounterValue,
-				float64(lost),
-				ReasonRingbufFull,
-			)
-		}
-	}
+	c.collectKernelDrops(ch, c.kernelDroppedSource, ReasonRingbufFull)
+	c.collectKernelDrops(ch, c.kernelSkippedSource, ReasonProgramSkipped)
 
 	var cgroupRebuilds uint64
 	if c.cgroupIndexRebuildsSource != nil {
@@ -210,19 +295,231 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-func (c *Collector) IncIoctl(namespace string, pod string, container string,
-	device string, vendor string, kind string) {
+func (c *Collector) collectKernelDrops(ch chan<- prometheus.Metric, source func() (uint64, error), reason string) {
+	if source == nil {
+		return
+	}
+
+	lost, err := source()
+	if err != nil {
+		return
+	}
+
+	ch <- prometheus.MustNewConstMetric(
+		c.eventsDroppedDesc,
+		prometheus.CounterValue,
+		float64(lost),
+		reason,
+	)
+}
+
+func (c *Collector) collectDeviceStats(ch chan<- prometheus.Metric) {
+	c.mu.Lock()
+	source := c.deviceStatsSource
+	c.mu.Unlock()
+
+	if source == nil {
+		return
+	}
+
+	for _, stats := range source() {
+		if stats.HasBusy {
+			ch <- prometheus.MustNewConstMetric(
+				c.deviceBusyDesc,
+				prometheus.CounterValue,
+				stats.Busy.Seconds(),
+				stats.Device,
+				stats.Vendor,
+			)
+		}
+
+		if stats.HasMemoryUsed {
+			ch <- prometheus.MustNewConstMetric(
+				c.deviceMemoryDesc,
+				prometheus.GaugeValue,
+				float64(stats.MemoryUsedBytes),
+				stats.Device,
+				stats.Vendor,
+			)
+		}
+	}
+}
+
+func (c *Collector) collectTargets(ch chan<- prometheus.Metric) {
+	var taiOffset time.Duration
+	hasOffset := false
+
+	if c.taiOffsetSource != nil {
+		offset, err := c.taiOffsetSource()
+		if err == nil {
+			taiOffset = offset
+			hasOffset = true
+		}
+	}
+
+	for target, series := range c.targets {
+		labels := []string{
+			target.Container.Namespace,
+			target.Container.Pod,
+			target.Container.Name,
+			target.Device,
+			target.Vendor,
+		}
+
+		for kind, ks := range series.kinds {
+			c.collectKind(ch, ks, append(labels[:len(labels):len(labels)], kind))
+		}
+
+		if series.hasAlloc {
+			ch <- prometheus.MustNewConstMetric(
+				c.allocBytesDesc,
+				prometheus.CounterValue,
+				float64(series.allocBytes),
+				labels...,
+			)
+		}
+
+		if series.hasSubmit && hasOffset {
+			ch <- prometheus.MustNewConstMetric(
+				c.lastSubmitDesc,
+				prometheus.GaugeValue,
+				float64(series.lastSubmitTAI)/float64(time.Second)-taiOffset.Seconds(),
+				labels...,
+			)
+		}
+
+		if series.hasJob {
+			ch <- prometheus.MustNewConstMetric(
+				c.jobInflightDesc,
+				prometheus.CounterValue,
+				series.jobInflight.Seconds(),
+				labels...,
+			)
+		}
+	}
+}
+
+func (c *Collector) collectKind(ch chan<- prometheus.Metric, ks *kindSeries, labels []string) {
+	ch <- prometheus.MustNewConstMetric(
+		c.ioctlDesc,
+		prometheus.CounterValue,
+		float64(ks.count),
+		labels...,
+	)
+
+	for errno, value := range ks.errors {
+		ch <- prometheus.MustNewConstMetric(
+			c.ioctlErrorsDesc,
+			prometheus.CounterValue,
+			float64(value),
+			append(labels[:len(labels):len(labels)], errno)...,
+		)
+	}
+
+	buckets := make(map[float64]uint64, len(durationBuckets))
+	var cumulative uint64
+	for i, bound := range durationBuckets {
+		cumulative += ks.buckets[i]
+		buckets[bound] = cumulative
+	}
+
+	ch <- prometheus.MustNewConstHistogram(
+		c.ioctlDurationDesc,
+		ks.count,
+		ks.durationSum.Seconds(),
+		buckets,
+		labels...,
+	)
+}
+
+func (c *Collector) target(t Target) *targetSeries {
+	delete(c.absentSince, t.Container)
+
+	series, ok := c.targets[t]
+	if !ok {
+		series = &targetSeries{kinds: make(map[string]*kindSeries)}
+		c.targets[t] = series
+	}
+
+	return series
+}
+
+func (c *Collector) RecordIoctl(t Target, call IoctlCall) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.ioctlTotal[key{
-		namespace: namespace,
-		pod:       pod,
-		container: container,
-		device:    device,
-		vendor:    vendor,
-		kind:      kind,
-	}]++
+	series := c.target(t)
+
+	ks, ok := series.kinds[call.Kind]
+	if !ok {
+		ks = &kindSeries{
+			errors:  make(map[string]uint64),
+			buckets: make([]uint64, len(durationBuckets)),
+		}
+		series.kinds[call.Kind] = ks
+	}
+
+	ks.count++
+	ks.durationSum += call.Duration
+
+	seconds := call.Duration.Seconds()
+	for i, bound := range durationBuckets {
+		if seconds <= bound {
+			ks.buckets[i]++
+			break
+		}
+	}
+
+	if call.Errno != "" {
+		ks.errors[call.Errno]++
+	}
+
+	if call.AllocBytes > 0 {
+		series.allocBytes += call.AllocBytes
+		series.hasAlloc = true
+	}
+
+	if call.SubmitTAI > 0 {
+		series.lastSubmitTAI = max(series.lastSubmitTAI, call.SubmitTAI)
+		series.hasSubmit = true
+	}
+}
+
+func (c *Collector) RecordJob(t Target, inflight time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	series := c.target(t)
+	series.jobInflight += inflight
+	series.hasJob = true
+}
+
+func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, retention time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for t := range c.targets {
+		if _, ok := live[t.Container]; ok {
+			delete(c.absentSince, t.Container)
+			continue
+		}
+
+		since, ok := c.absentSince[t.Container]
+		if !ok {
+			c.absentSince[t.Container] = now
+			continue
+		}
+
+		if now.Sub(since) >= retention {
+			delete(c.targets, t)
+		}
+	}
+
+	for container, since := range c.absentSince {
+		if now.Sub(since) >= retention {
+			delete(c.absentSince, container)
+		}
+	}
 }
 
 func (c *Collector) IncEventsDropped(reason string) {
@@ -246,11 +543,32 @@ func (c *Collector) SetKernelDroppedSource(source func() (uint64, error)) {
 	c.kernelDroppedSource = source
 }
 
+func (c *Collector) SetKernelSkippedSource(source func() (uint64, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.kernelSkippedSource = source
+}
+
 func (c *Collector) SetSchedExtSource(source func() (bool, map[string]uint64)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.schedExtSource = source
+}
+
+func (c *Collector) SetDeviceStatsSource(source func() []DeviceStats) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.deviceStatsSource = source
+}
+
+func (c *Collector) SetTAIOffsetSource(source func() (time.Duration, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.taiOffsetSource = source
 }
 
 func (c *Collector) SetDeviceInfo(device string, vendor string, driver string, pciID string, numaNode string) {

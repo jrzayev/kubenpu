@@ -7,9 +7,9 @@
 
 **Per-pod visibility into NPU and accelerator usage on Kubernetes.**
 
-KubeNPU counts accelerator calls per pod with eBPF and exports them to Prometheus.
-
-![Per-pod ioctl counters for an ffmpeg pod on an Intel iGPU](docs/metrics-igpu-ffmpeg.png)
+KubeNPU traces accelerator calls per pod with eBPF and exports their count,
+latency, errors and allocated bytes to Prometheus. Where the driver reports it,
+it also exports device busy time and memory.
 
 ```shell
 helm install kubenpu oci://ghcr.io/jrzayev/charts/kubenpu \
@@ -40,7 +40,8 @@ vendor whose driver goes through `drm_ioctl`, with one DaemonSet.
 ## How it works
 
 Every DRM and accel driver routes userspace through one kernel function,
-`drm_ioctl`. The agent attaches a fentry program there and filters in-kernel:
+`drm_ioctl`. The agent attaches a fentry and a fexit program there and filters
+in-kernel:
 
 ```
 ffmpeg in a pod
@@ -51,11 +52,13 @@ ffmpeg in a pod
                  ├─ devices[226:128]       →  vendor id, or drop
                  ├─ cmd & 0xff             →  0x69
                  ├─ ioctls[vendor, 0x69]   →  kind=submit, or drop
-                 └─ ringbuf ← {timestamp, cgroup_id, tgid, cmd, major, minor, kind}
+                 └─ task storage ← {timestamp, cgroup_id, cmd, major, minor, kind, alloc_bytes}
+            └─ fexit program
+                 └─ ringbuf ← the same fields + {tgid, duration_ns, ret}
 ```
 
-Both maps are filled by Go before the program is attached: device discovery
-walks `/dev/dri` and sysfs, the vendor is matched by driver name, and its ioctl
+Both maps are filled by Go before the programs are attached: device discovery
+walks `/dev/dri`, `/dev/accel` and sysfs, the vendor is matched by driver name, and its ioctl
 table is uploaded. More than half the calls never reach userspace.
 
 Userspace then turns `cgroup_id` into a pod name:
@@ -77,21 +80,65 @@ Unlike kernel function names, they do not change between releases.
 
 ```
 kubenpu_ioctl_total{pod,namespace,container,device,vendor,kind="submit|alloc|wait"}
+kubenpu_ioctl_errors_total{pod,namespace,container,device,vendor,kind,errno}
+kubenpu_ioctl_duration_seconds{pod,namespace,container,device,vendor,kind}
+kubenpu_alloc_bytes_total{pod,namespace,container,device,vendor}
+kubenpu_last_submit_timestamp_seconds{pod,namespace,container,device,vendor}
+kubenpu_job_inflight_seconds_total{pod,namespace,container,device,vendor}
+kubenpu_device_busy_seconds_total{device,vendor}
+kubenpu_device_memory_used_bytes{device,vendor}
 kubenpu_device_info{device,vendor,driver,pci_id,numa_node}
 kubenpu_events_dropped_total{reason}
 kubenpu_cgroup_index_rebuilds_total
 ```
 
+| metric | meaning | available for |
+|--------|---------|---------------|
+| `ioctl_total` | calls, including failed ones, counted when the call returns | all vendors |
+| `ioctl_errors_total` | calls that returned an error, by errno. A `wait` with `ETIME` or `ETIMEDOUT` can be normal polling | all vendors |
+| `ioctl_duration_seconds` | histogram of the time spent inside the call. For `wait` it is how long the application was blocked, not device time | all vendors |
+| `alloc_bytes_total` | bytes requested by successful `alloc` calls. Frees are not subtracted, so it is not current usage | all except `habanalabs` |
+| `last_submit_timestamp_seconds` | time of the last successful submit | all vendors |
+| `job_inflight_seconds_total` | time from submit to completion, summed over finished jobs. It includes queueing, and overlapping jobs add up | `ivpu`, Linux 6.14+ |
+| `device_busy_seconds_total` | time the device was executing jobs, from the driver | `ivpu`, Linux 6.11+ |
+| `device_memory_used_bytes` | memory in use, from the driver | `ivpu` on Linux 6.15+, `amdgpu` (VRAM) |
+
+Useful queries:
+
+```promql
+rate(kubenpu_device_busy_seconds_total[1m])
+histogram_quantile(0.95, sum by (namespace, pod, le) (rate(kubenpu_ioctl_duration_seconds_bucket{kind="wait"}[5m])))
+time() - kubenpu_last_submit_timestamp_seconds > 3600
+```
+
+The first is device utilization from 0 to 1, the second the 95th percentile
+wait per pod, the third pods that used a device but have been idle for an hour.
+
 `device` is the PCI address, which survives reboots. `card1` does not, because
 its minor number can change. When scraped through the ServiceMonitor, every
 series also has a `node` label.
 
-Counts are exact, never estimated. They are call counts, not utilization: on
-Intel UHD 620 a workload with 4× more submissions used 7× less device time.
+Counts are never estimated, and a call that could not be counted is reported in
+`kubenpu_events_dropped_total`:
+
+| reason | cause |
+|--------|-------|
+| `not_pod` | the process is not in a pod. Normal for host processes |
+| `ringbuf_full`, `queue_full` | the agent could not keep up |
+| `program_skipped` | the kernel skipped the eBPF program because it was already running on that CPU. An upper limit, it includes calls KubeNPU does not track |
+| `lookup_error` | the container runtime did not answer |
+| `container_not_found`, `not_indexed` | the container was gone before it was looked up |
+| `device_unknown` | the device is not known to the agent |
+
+`ioctl_total` is a call count, not utilization: on Intel UHD 620 a workload with
+4× more submissions used 7× less device time.
 
 Counting starts with the agent, not with the pod. Anything a pod did before
 that is missing, mostly `kind="alloc"`, which happens once at startup. The same
 applies after every DaemonSet rollout.
+
+The series of a container are removed about five minutes after the container
+runtime stops listing it.
 
 ## sched_ext placement hints
 
@@ -186,8 +233,6 @@ i915    8086:5917  0000:00:02.0  226:1,226:128  i915
 This reads sysfs only and needs no privileges. If your device shows up with
 `-` in the VENDOR column, KubeNPU found the hardware but has no implementation
 for it yet.
-
-![kubenpuctl devices showing a supported i915 iGPU](docs/kubenpuctl-devices-igpu-ffmpeg.png)
 
 ### Testing a node without Kubernetes
 
@@ -291,7 +336,8 @@ Override `_config` in `environments/default/main.jsonnet`, same keys as Helm `va
 ### Grafana dashboard
 
 [`deploy/helm/dashboards/kubenpu.json`](deploy/helm/dashboards/kubenpu.json)
-shows calls per pod and per device, the top pods and the agent's health. Import
+shows calls, wait latency, errors and allocations per pod, device utilization
+and memory, the top pods and the agent's health. Import
 it in Grafana, or set `grafanaDashboard.enabled=true` in Helm to ship it as a
 ConfigMap for the Grafana sidecar (label `grafana_dashboard: "1"`, as in
 kube-prometheus-stack). Its node filter needs the `node` label that the
@@ -302,6 +348,12 @@ ServiceMonitor adds.
 - Linux 6.1+ with BTF (`CONFIG_DEBUG_INFO_BTF=y`)
 - cgroup v2, with either the systemd or the cgroupfs cgroup driver
 - a CRI v1 runtime, socket reachable by the agent
+- `CAP_BPF` and `CAP_PERFMON`. If `drm` is a kernel module and not built in, the
+  agent also needs `CAP_SYS_ADMIN`: add `SYS_ADMIN` to
+  `securityContext.capabilities.add`
+
+`kubenpuctl check` shows which case applies: `drm_ioctl found in vmlinux BTF`
+means built in, `found in drm module BTF` means a module.
 
 Check that the node uses cgroup v2:
 
@@ -329,6 +381,15 @@ Both kubelet cgroup drivers are supported: `kubepods.slice` under
 enable `mountAccel=true` in Helm or the `components/accel` Kustomize
 component, otherwise they are not found.
 
+The status covers call counting. Durations, errors, allocated bytes and the
+`ivpu` busy time, memory and job time were tested on Linux 7.0 in a VM with a
+test driver, not yet on real accelerators. The eBPF programs also load on
+Linux 6.1.
+
+`i915` waits include the generic `SYNCOBJ_WAIT` and `SYNCOBJ_TIMELINE_WAIT`
+ioctls, which Mesa uses. On `xe` and `amdgpu` these are not counted, so `wait`
+can be too low there.
+
 `habanalabs` has no `alloc`: one ioctl, `HL_MEMORY`, allocates, frees and maps
 memory, so its number alone cannot tell them apart.
 
@@ -343,7 +404,9 @@ Use [DCGM exporter](https://github.com/NVIDIA/dcgm-exporter).
 
 ## Adding your hardware
 
-Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header.
+Copy `pkg/hw/ivpu/` and fill in the numbers from the kernel's uapi header, and
+in `AllocSizeOffsets` the byte offset of the 64-bit size field in each `alloc`
+struct.
 Then run `sudo kubenpuctl trace --all` with a real workload, to see which of
 those numbers the userspace stack calls.
 
@@ -354,6 +417,12 @@ It asks for the output of `kubenpuctl check` and `kubenpuctl trace --all`.
 ## Roadmap
 
 - Validate `qaic`, `habanalabs`, `xe`, `amdxdna` and `amdgpu` on real hardware.
+- Validate the new metrics on real hardware: call duration, errors, allocated
+  bytes and last submit on all vendors, job time and device busy time on `ivpu`,
+  and device memory on `ivpu` and `amdgpu`. So far they are tested only in a VM
+  with a test driver, and `amdgpu` memory only in unit tests.
+- Validate the added `i915` ioctls, `GEM_CREATE_EXT`, `SYNCOBJ_WAIT` and
+  `SYNCOBJ_TIMELINE_WAIT`, with a real Mesa workload.
 - Google TPU. Its driver does not use `drm_ioctl`, so it needs a different
   hook. This is still being researched.
 - BPF LSM, so KubeNPU could also allow or block a pod's access to a

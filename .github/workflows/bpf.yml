@@ -32,14 +32,16 @@ jobs:
         run: |
           clang -target bpf -D__TARGET_ARCH_x86 -O2 -g \
             -I bpf -c bpf/drm_common.bpf.c -o /tmp/drm_common.bpf.o
+          clang -target bpf -D__TARGET_ARCH_x86 -O2 -g \
+            -I bpf -c bpf/ivpu_job.bpf.c -o /tmp/ivpu_job.bpf.o
 
       - name: check struct event layout
         run: |
           pahole -C event /tmp/drm_common.bpf.o | tee /tmp/pahole.txt
-          grep -q 'size: 32' /tmp/pahole.txt
+          grep -q 'size: 56' /tmp/pahole.txt
           ! grep -q 'hole' /tmp/pahole.txt
 
       - name: generated bindings are up to date
         run: |
           go generate ./...
-          git diff --exit-code pkg/loader/bpf_x86_bpfel.go pkg/sched/bpf_x86_bpfel.go
+          git diff --exit-code pkg/loader/bpf_x86_bpfel.go pkg/ivpujob/bpf_x86_bpfel.go pkg/sched/bpf_x86_bpfel.go

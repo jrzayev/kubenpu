@@ -112,6 +112,10 @@ func (p *PodMap) ContainerInfo(cgroupID uint64) (ContainerInfo, error) {
 	return info, nil
 }
 
+func (p *PodMap) ListContainers() (map[ContainerInfo]struct{}, error) {
+	return p.cri.ListContainers()
+}
+
 func (p *PodMap) pruneCache() {
 	p.mu.Lock()
 	defer p.mu.Unlock()

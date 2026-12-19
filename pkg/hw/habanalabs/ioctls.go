@@ -13,3 +13,7 @@ func (v *Vendor) Ioctls() map[uint32]hw.Kind {
 		drmHlWaitCs: hw.KindWait,
 	}
 }
+
+func (v *Vendor) AllocSizeOffsets() map[uint32]uint16 {
+	return nil
+}

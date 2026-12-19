@@ -23,6 +23,10 @@ func (f *fakeVendor) Ioctls() map[uint32]Kind {
 	return nil
 }
 
+func (f *fakeVendor) AllocSizeOffsets() map[uint32]uint16 {
+	return nil
+}
+
 func (f *fakeVendor) Weight(cmd uint32, payload []byte) uint64 {
 	return 0
 }

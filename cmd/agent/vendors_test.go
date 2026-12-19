@@ -64,5 +64,11 @@ func TestVendorIoctlsValid(t *testing.T) {
 				t.Errorf("%s: ioctl nr %#x has kind unknown", vendor.Name(), nr)
 			}
 		}
+
+		for nr := range vendor.AllocSizeOffsets() {
+			if ioctls[nr] != hw.KindAlloc {
+				t.Errorf("%s: ioctl nr %#x has an alloc size offset but is not alloc", vendor.Name(), nr)
+			}
+		}
 	}
 }

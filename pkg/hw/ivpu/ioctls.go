@@ -16,3 +16,9 @@ func (v *Vendor) Ioctls() map[uint32]hw.Kind {
 		0x46: hw.KindWait,   // DRM_IVPU_BO_WAIT
 	}
 }
+
+func (v *Vendor) AllocSizeOffsets() map[uint32]uint16 {
+	return map[uint32]uint16{
+		0x42: 0,
+	}
+}

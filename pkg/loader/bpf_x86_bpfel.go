@@ -13,6 +13,20 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type bpfCall struct {
+	_          structs.HostLayout
+	Timestamp  uint64
+	StartNs    uint64
+	CgroupId   uint64
+	AllocBytes uint64
+	Cmd        uint32
+	Minor      uint32
+	Major      uint16
+	Kind       uint8
+	Active     uint8
+	Pad        [4]uint8
+}
+
 type bpfDeviceKey struct {
 	_     structs.HostLayout
 	Major uint32
@@ -20,15 +34,25 @@ type bpfDeviceKey struct {
 }
 
 type bpfEvent struct {
-	_         structs.HostLayout
-	Timestamp uint64
-	CgroupId  uint64
-	Tgid      uint32
-	Cmd       uint32
-	Minor     uint32
-	Major     uint16
-	Kind      uint8
-	Pad       [1]uint8
+	_          structs.HostLayout
+	Timestamp  uint64
+	CgroupId   uint64
+	DurationNs uint64
+	AllocBytes uint64
+	Tgid       uint32
+	Cmd        uint32
+	Minor      uint32
+	Ret        int32
+	Major      uint16
+	Kind       uint8
+	Pad        [5]uint8
+}
+
+type bpfIoctlDesc struct {
+	_       structs.HostLayout
+	Kind    uint8
+	HasSize uint8
+	SizeOff uint16
 }
 
 type bpfIoctlKey struct {
@@ -41,13 +65,15 @@ type bpfIoctlKey struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	bpfMapDevices       = "devices"
-	bpfMapDropped       = "dropped"
-	bpfMapEvents        = "events"
-	bpfMapIoctls        = "ioctls"
-	bpfProgKubenpuIoctl = "kubenpu_ioctl"
-	bpfVarTraceAll      = "trace_all"
-	bpfVarUnusedEvent   = "unused_event"
+	bpfMapDevices           = "devices"
+	bpfMapDropped           = "dropped"
+	bpfMapEvents            = "events"
+	bpfMapInflight          = "inflight"
+	bpfMapIoctls            = "ioctls"
+	bpfProgKubenpuIoctl     = "kubenpu_ioctl"
+	bpfProgKubenpuIoctlExit = "kubenpu_ioctl_exit"
+	bpfVarTraceAll          = "trace_all"
+	bpfVarUnusedEvent       = "unused_event"
 )
 
 // loadBpf returns the embedded CollectionSpec for bpf.
@@ -92,17 +118,19 @@ type bpfSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfProgramSpecs struct {
-	KubenpuIoctl *ebpf.ProgramSpec `ebpf:"kubenpu_ioctl"`
+	KubenpuIoctl     *ebpf.ProgramSpec `ebpf:"kubenpu_ioctl"`
+	KubenpuIoctlExit *ebpf.ProgramSpec `ebpf:"kubenpu_ioctl_exit"`
 }
 
 // bpfMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
-	Devices *ebpf.MapSpec `ebpf:"devices"`
-	Dropped *ebpf.MapSpec `ebpf:"dropped"`
-	Events  *ebpf.MapSpec `ebpf:"events"`
-	Ioctls  *ebpf.MapSpec `ebpf:"ioctls"`
+	Devices  *ebpf.MapSpec `ebpf:"devices"`
+	Dropped  *ebpf.MapSpec `ebpf:"dropped"`
+	Events   *ebpf.MapSpec `ebpf:"events"`
+	Inflight *ebpf.MapSpec `ebpf:"inflight"`
+	Ioctls   *ebpf.MapSpec `ebpf:"ioctls"`
 }
 
 // bpfVariableSpecs contains global variables before they are loaded into the kernel.
@@ -133,10 +161,11 @@ func (o *bpfObjects) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
-	Devices *ebpf.Map `ebpf:"devices"`
-	Dropped *ebpf.Map `ebpf:"dropped"`
-	Events  *ebpf.Map `ebpf:"events"`
-	Ioctls  *ebpf.Map `ebpf:"ioctls"`
+	Devices  *ebpf.Map `ebpf:"devices"`
+	Dropped  *ebpf.Map `ebpf:"dropped"`
+	Events   *ebpf.Map `ebpf:"events"`
+	Inflight *ebpf.Map `ebpf:"inflight"`
+	Ioctls   *ebpf.Map `ebpf:"ioctls"`
 }
 
 func (m *bpfMaps) Close() error {
@@ -144,6 +173,7 @@ func (m *bpfMaps) Close() error {
 		m.Devices,
 		m.Dropped,
 		m.Events,
+		m.Inflight,
 		m.Ioctls,
 	)
 }
@@ -160,12 +190,14 @@ type bpfVariables struct {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfPrograms struct {
-	KubenpuIoctl *ebpf.Program `ebpf:"kubenpu_ioctl"`
+	KubenpuIoctl     *ebpf.Program `ebpf:"kubenpu_ioctl"`
+	KubenpuIoctlExit *ebpf.Program `ebpf:"kubenpu_ioctl_exit"`
 }
 
 func (p *bpfPrograms) Close() error {
 	return _BpfClose(
 		p.KubenpuIoctl,
+		p.KubenpuIoctlExit,
 	)
 }
 

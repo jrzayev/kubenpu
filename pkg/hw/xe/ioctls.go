@@ -15,3 +15,9 @@ func (v *Vendor) Ioctls() map[uint32]hw.Kind {
 		drmXeWaitUserFence: hw.KindWait,
 	}
 }
+
+func (v *Vendor) AllocSizeOffsets() map[uint32]uint16 {
+	return map[uint32]uint16{
+		drmXeGemCreate: 8,
+	}
+}

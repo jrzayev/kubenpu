@@ -1,6 +1,7 @@
 package i915
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
@@ -31,7 +32,10 @@ func TestIoctls(t *testing.T) {
 	want := map[uint32]hw.Kind{
 		0x69: hw.KindSubmit,
 		0x5b: hw.KindAlloc,
+		0x7c: hw.KindAlloc,
 		0x6c: hw.KindWait,
+		0xc3: hw.KindWait,
+		0xca: hw.KindWait,
 	}
 
 	got := (&Vendor{}).Ioctls()
@@ -58,5 +62,17 @@ func TestRegistered(t *testing.T) {
 
 	if hw.GetVendorID("i915") == 0 {
 		t.Error("GetVendorID(i915) = 0, want non-zero")
+	}
+}
+
+func TestAllocSizeOffsets(t *testing.T) {
+	want := map[uint32]uint16{
+		0x5b: 0,
+		0x7c: 0,
+	}
+
+	got := (&Vendor{}).AllocSizeOffsets()
+	if !maps.Equal(got, want) {
+		t.Errorf("AllocSizeOffsets() = %v, want %v", got, want)
 	}
 }

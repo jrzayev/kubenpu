@@ -14,11 +14,13 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/jrzayev/kubenpu/pkg/hw"
 )
 
 type Loader struct {
 	bpfObjects bpfObjects
-	hook       link.Link
+	entryHook  link.Link
+	exitHook   link.Link
 	rb         *ringbuf.Reader
 
 	closeOnce       sync.Once
@@ -26,13 +28,23 @@ type Loader struct {
 }
 
 type Event struct {
-	Timestamp uint64
-	CgroupID  uint64
-	TGID      uint32
-	Cmd       uint32
-	Minor     uint32
-	Major     uint16
-	Kind      uint8
+	Timestamp  uint64
+	CgroupID   uint64
+	DurationNs uint64
+	AllocBytes uint64
+	TGID       uint32
+	Cmd        uint32
+	Minor      uint32
+	Ret        int32
+	Major      uint16
+	Kind       uint8
+}
+
+type Ioctl struct {
+	Nr         uint32
+	Kind       uint8
+	HasSize    bool
+	SizeOffset uint16
 }
 
 func NewLoader(debug bool) (*Loader, error) {
@@ -107,35 +119,87 @@ func (l *Loader) AddDevice(major, minor, vendorID uint32) error {
 	return nil
 }
 
-func (l *Loader) AddIoctl(vendorID, nr uint32, kind uint8) error {
+func (l *Loader) AddIoctl(vendorID uint32, ioctl Ioctl) error {
 	key := bpfIoctlKey{
 		VendorId: vendorID,
-		Nr:       nr,
+		Nr:       ioctl.Nr,
 	}
-	err := l.bpfObjects.Ioctls.Put(&key, &kind)
+
+	desc := bpfIoctlDesc{Kind: ioctl.Kind}
+	if ioctl.HasSize {
+		desc.HasSize = 1
+		desc.SizeOff = ioctl.SizeOffset
+	}
+
+	err := l.bpfObjects.Ioctls.Put(&key, &desc)
 	if err != nil {
 		return fmt.Errorf("failed to add ioctl: %w", err)
 	}
 	return nil
 }
 
-func (l *Loader) Attach() error {
-	if l.hook != nil {
-		if err := l.hook.Close(); err != nil {
-			return fmt.Errorf("failed to close previous hook: %w", err)
+func (l *Loader) AddVendorIoctls(vendorID uint32, vendor hw.Vendor) error {
+	offsets := vendor.AllocSizeOffsets()
+
+	for nr, kind := range vendor.Ioctls() {
+		offset, hasSize := offsets[nr]
+
+		err := l.AddIoctl(vendorID, Ioctl{
+			Nr:         nr,
+			Kind:       uint8(kind),
+			HasSize:    hasSize,
+			SizeOffset: offset,
+		})
+		if err != nil {
+			return err
 		}
-		l.hook = nil
 	}
 
-	hook, err := link.AttachTracing(link.TracingOptions{
+	return nil
+}
+
+func (l *Loader) Attach() error {
+	if err := l.detach(); err != nil {
+		return err
+	}
+
+	exitHook, err := link.AttachTracing(link.TracingOptions{
+		Program: l.bpfObjects.KubenpuIoctlExit,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to attach kubenpu_ioctl_exit: %w", err)
+	}
+	l.exitHook = exitHook
+
+	entryHook, err := link.AttachTracing(link.TracingOptions{
 		Program: l.bpfObjects.KubenpuIoctl,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to attach kubenpu_ioctl: %w", err)
+		return errors.Join(fmt.Errorf("failed to attach kubenpu_ioctl: %w", err), l.detach())
+	}
+	l.entryHook = entryHook
+
+	return nil
+}
+
+func (l *Loader) detach() error {
+	var errs []error
+
+	if l.entryHook != nil {
+		if err := l.entryHook.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to close entry hook: %w", err))
+		}
+		l.entryHook = nil
 	}
 
-	l.hook = hook
-	return nil
+	if l.exitHook != nil {
+		if err := l.exitHook.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to close exit hook: %w", err))
+		}
+		l.exitHook = nil
+	}
+
+	return errors.Join(errs...)
 }
 
 func (l *Loader) CreateReader() error {
@@ -169,13 +233,16 @@ func (l *Loader) ReadEvent() (Event, error) {
 	raw := (*bpfEvent)(unsafe.Pointer(&record.RawSample[0]))
 
 	return Event{
-		Timestamp: raw.Timestamp,
-		CgroupID:  raw.CgroupId,
-		TGID:      raw.Tgid,
-		Cmd:       raw.Cmd,
-		Minor:     raw.Minor,
-		Major:     raw.Major,
-		Kind:      raw.Kind,
+		Timestamp:  raw.Timestamp,
+		CgroupID:   raw.CgroupId,
+		DurationNs: raw.DurationNs,
+		AllocBytes: raw.AllocBytes,
+		TGID:       raw.Tgid,
+		Cmd:        raw.Cmd,
+		Minor:      raw.Minor,
+		Ret:        raw.Ret,
+		Major:      raw.Major,
+		Kind:       raw.Kind,
 	}, nil
 }
 
@@ -202,10 +269,8 @@ func (l *Loader) Close() error {
 			errs = append(errs, err)
 		}
 
-		if l.hook != nil {
-			if err := l.hook.Close(); err != nil {
-				errs = append(errs, fmt.Errorf("failed to close hook: %w", err))
-			}
+		if err := l.detach(); err != nil {
+			errs = append(errs, err)
 		}
 
 		if err := l.bpfObjects.Close(); err != nil {
@@ -214,6 +279,20 @@ func (l *Loader) Close() error {
 	})
 
 	return errors.Join(errs...)
+}
+
+func (l *Loader) SkippedEvents() (uint64, error) {
+	var total uint64
+
+	for _, program := range []*ebpf.Program{l.bpfObjects.KubenpuIoctl, l.bpfObjects.KubenpuIoctlExit} {
+		stats, err := program.Stats()
+		if err != nil {
+			return 0, fmt.Errorf("read program stats: %w", err)
+		}
+		total += stats.RecursionMisses
+	}
+
+	return total, nil
 }
 
 func (l *Loader) DroppedEvents() (uint64, error) {

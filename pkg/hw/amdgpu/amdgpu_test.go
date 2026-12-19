@@ -1,6 +1,10 @@
 package amdgpu
 
 import (
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
@@ -59,5 +63,53 @@ func TestRegistered(t *testing.T) {
 
 	if hw.GetVendorID("amdgpu") == 0 {
 		t.Error("GetVendorID(amdgpu) = 0, want non-zero")
+	}
+}
+
+func TestAllocSizeOffsets(t *testing.T) {
+	want := map[uint32]uint16{
+		0x40: 0,
+	}
+
+	got := (&Vendor{}).AllocSizeOffsets()
+	if !maps.Equal(got, want) {
+		t.Errorf("AllocSizeOffsets() = %v, want %v", got, want)
+	}
+}
+
+func TestDeviceStats(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   map[string]string
+		want    hw.Stats
+		wantErr error
+	}{
+		{"no attributes", nil, hw.Stats{}, hw.ErrNotSupported},
+		{
+			"vram used",
+			map[string]string{"mem_info_vram_used": "1048576\n"},
+			hw.Stats{MemoryUsedBytes: 1048576, HasMemoryUsed: true},
+			nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatalf("WriteFile() error = %v", err)
+				}
+			}
+
+			got, err := (&Vendor{}).DeviceStats(discovery.Device{SysfsPath: dir})
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("DeviceStats() error = %v, want %v", err, tt.wantErr)
+			}
+
+			if got != tt.want {
+				t.Errorf("DeviceStats() = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }

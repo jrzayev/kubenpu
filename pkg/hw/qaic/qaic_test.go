@@ -1,6 +1,7 @@
 package qaic
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
@@ -61,5 +62,16 @@ func TestRegistered(t *testing.T) {
 
 	if hw.GetVendorID("qaic") == 0 {
 		t.Error("GetVendorID(qaic) = 0, want non-zero")
+	}
+}
+
+func TestAllocSizeOffsets(t *testing.T) {
+	want := map[uint32]uint16{
+		0x41: 0,
+	}
+
+	got := (&Vendor{}).AllocSizeOffsets()
+	if !maps.Equal(got, want) {
+		t.Errorf("AllocSizeOffsets() = %v, want %v", got, want)
 	}
 }

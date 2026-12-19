@@ -21,15 +21,31 @@ struct ioctl_key {
   __u32  nr;
 };
 
+struct ioctl_desc {
+  __u8   kind;
+  __u8   has_size;
+  __u16  size_off;
+};
+
 struct event {
   __u64  timestamp;
   __u64  cgroup_id;
+  __u64  duration_ns;
+  __u64  alloc_bytes;
   __u32  tgid;
   __u32  cmd;
   __u32  minor;
+  __s32  ret;
   __u16  major;
   __u8   kind;
-  __u8   _pad[1];
+  __u8   _pad[5];
+};
+
+struct job_event {
+  __u64  cgroup_id;
+  __u64  duration_ns;
+  __u32  major;
+  __u32  minor;
 };
 
 #endif // KUBENPU_COMMON_H

@@ -22,6 +22,8 @@ const podNamespaceLabel = "io.kubernetes.pod.namespace"
 const podNameLabel = "io.kubernetes.pod.name"
 const containerNameLabel = "io.kubernetes.container.name"
 
+const maxListResponseBytes = 16 * 1024 * 1024
+
 var ErrContainerNotFound = errors.New("container not found in CRI")
 
 type ContainerInfo struct {
@@ -106,15 +108,8 @@ func (c *CRIClient) ContainerNames(containerID string) (ContainerInfo, error) {
 		)
 	}
 
-	labels := resp.Status.Labels
-
-	info := ContainerInfo{
-		Namespace:     labels[podNamespaceLabel],
-		PodName:       labels[podNameLabel],
-		ContainerName: labels[containerNameLabel],
-	}
-
-	if info.Namespace == "" || info.PodName == "" || info.ContainerName == "" {
+	info, ok := infoFromLabels(resp.Status.Labels)
+	if !ok {
 		return ContainerInfo{}, fmt.Errorf(
 			"%w: container %q has no Kubernetes labels",
 			ErrNotPod,
@@ -123,6 +118,39 @@ func (c *CRIClient) ContainerNames(containerID string) (ContainerInfo, error) {
 	}
 
 	return info, nil
+}
+
+func (c *CRIClient) ListContainers() (map[ContainerInfo]struct{}, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.criTimeout)
+	defer cancel()
+
+	resp, err := c.client.ListContainers(
+		ctx,
+		&runtime.ListContainersRequest{},
+		grpc.MaxCallRecvMsgSize(maxListResponseBytes),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+
+	containers := make(map[ContainerInfo]struct{}, len(resp.GetContainers()))
+	for _, container := range resp.GetContainers() {
+		if info, ok := infoFromLabels(container.GetLabels()); ok {
+			containers[info] = struct{}{}
+		}
+	}
+
+	return containers, nil
+}
+
+func infoFromLabels(labels map[string]string) (ContainerInfo, bool) {
+	info := ContainerInfo{
+		Namespace:     labels[podNamespaceLabel],
+		PodName:       labels[podNameLabel],
+		ContainerName: labels[containerNameLabel],
+	}
+
+	return info, info.Namespace != "" && info.PodName != "" && info.ContainerName != ""
 }
 
 func (c *CRIClient) Close() error {

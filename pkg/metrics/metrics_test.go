@@ -2,8 +2,11 @@ package metrics
 
 import (
 	"errors"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -30,6 +33,15 @@ func gather(t *testing.T, c *Collector) map[string]float64 {
 			}
 
 			name := family.GetName() + "{" + strings.Join(labels, ",") + "}"
+			if h := m.GetHistogram(); h != nil {
+				result[name+"_count"] = float64(h.GetSampleCount())
+				result[name+"_sum"] = h.GetSampleSum()
+				for _, b := range h.GetBucket() {
+					result[name+"_le_"+strconv.FormatFloat(b.GetUpperBound(), 'g', -1, 64)] = float64(b.GetCumulativeCount())
+				}
+				continue
+			}
+
 			result[name] = m.GetCounter().GetValue() + m.GetGauge().GetValue()
 		}
 	}
@@ -46,7 +58,7 @@ func assertMetric(t *testing.T, got map[string]float64, name string, want float6
 		return
 	}
 
-	if value != want {
+	if math.Abs(value-want) > 1e-9 {
 		t.Errorf("metric %s = %v, want %v", name, value, want)
 	}
 }
@@ -69,17 +81,28 @@ func TestNewCollectorInitialState(t *testing.T) {
 	}
 
 	assertMetric(t, got, "kubenpu_cgroup_index_rebuilds_total{}", 0)
-	assertNoMetric(t, got, "kubenpu_ioctl_total")
-	assertNoMetric(t, got, "kubenpu_device_info")
+	assertNoMetric(t, got, "kubenpu_ioctl_")
+	assertNoMetric(t, got, "kubenpu_alloc_bytes_total")
+	assertNoMetric(t, got, "kubenpu_last_submit_timestamp_seconds")
+	assertNoMetric(t, got, "kubenpu_job_inflight_seconds_total")
+	assertNoMetric(t, got, "kubenpu_device_")
 	assertNoMetric(t, got, "kubenpu_sched_ext")
 	assertNoMetric(t, got, "kubenpu_events_dropped_total{reason="+ReasonRingbufFull+"}")
 }
 
-func TestIncIoctl(t *testing.T) {
+func testTarget(pod string) Target {
+	return Target{
+		Container: Container{Namespace: "default", Pod: pod, Name: "app"},
+		Device:    "0000:00:02.0",
+		Vendor:    "i915",
+	}
+}
+
+func TestRecordIoctl(t *testing.T) {
 	c := NewCollector()
-	c.IncIoctl("default", "pod-a", "app", "0000:00:02.0", "i915", "submit")
-	c.IncIoctl("default", "pod-a", "app", "0000:00:02.0", "i915", "submit")
-	c.IncIoctl("default", "pod-a", "app", "0000:00:02.0", "i915", "wait")
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "submit"})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "submit"})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "wait"})
 
 	got := gather(t, c)
 
@@ -144,6 +167,21 @@ func TestKernelDroppedSource(t *testing.T) {
 	})
 }
 
+func TestKernelSkippedSource(t *testing.T) {
+	c := NewCollector()
+	assertNoMetric(t, gather(t, c), "kubenpu_events_dropped_total{reason=program_skipped}")
+
+	c.SetKernelSkippedSource(func() (uint64, error) {
+		return 9, nil
+	})
+	assertMetric(t, gather(t, c), "kubenpu_events_dropped_total{reason=program_skipped}", 9)
+
+	c.SetKernelSkippedSource(func() (uint64, error) {
+		return 0, errors.New("stats failed")
+	})
+	assertNoMetric(t, gather(t, c), "kubenpu_events_dropped_total{reason=program_skipped}")
+}
+
 func TestCgroupIndexRebuildsSource(t *testing.T) {
 	c := NewCollector()
 	c.SetCgroupIndexRebuildsSource(func() uint64 {
@@ -190,7 +228,164 @@ func TestDescribe(t *testing.T) {
 		count++
 	}
 
-	if count != 6 {
-		t.Errorf("Describe() sent %d descriptors, want 6", count)
+	if count != 13 {
+		t.Errorf("Describe() sent %d descriptors, want 13", count)
 	}
+}
+
+const (
+	podALabels     = "container=app,device=0000:00:02.0,namespace=default,pod=pod-a,vendor=i915"
+	podAWaitLabels = "container=app,device=0000:00:02.0,kind=wait,namespace=default,pod=pod-a,vendor=i915"
+)
+
+func TestIoctlDuration(t *testing.T) {
+	c := NewCollector()
+	for _, d := range []time.Duration{10 * time.Microsecond, 20 * time.Microsecond, time.Second, 10 * time.Second} {
+		c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "wait", Duration: d})
+	}
+
+	got := gather(t, c)
+	name := "kubenpu_ioctl_duration_seconds{" + podAWaitLabels + "}"
+
+	assertMetric(t, got, name+"_count", 4)
+	assertMetric(t, got, name+"_sum", 11.00003)
+	assertMetric(t, got, name+"_le_1e-05", 1)
+	assertMetric(t, got, name+"_le_0.0001", 2)
+	assertMetric(t, got, name+"_le_0.5", 2)
+	assertMetric(t, got, name+"_le_1", 3)
+	assertMetric(t, got, name+"_le_5", 3)
+}
+
+func TestIoctlErrors(t *testing.T) {
+	c := NewCollector()
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "wait"})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "wait", Errno: "ETIMEDOUT"})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "wait", Errno: "ETIMEDOUT"})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "wait", Errno: "EINVAL"})
+
+	got := gather(t, c)
+	prefix := "kubenpu_ioctl_errors_total{container=app,device=0000:00:02.0,errno="
+	suffix := ",kind=wait,namespace=default,pod=pod-a,vendor=i915}"
+
+	assertMetric(t, got, "kubenpu_ioctl_total{"+podAWaitLabels+"}", 4)
+	assertMetric(t, got, prefix+"ETIMEDOUT"+suffix, 2)
+	assertMetric(t, got, prefix+"EINVAL"+suffix, 1)
+}
+
+func TestAllocBytes(t *testing.T) {
+	c := NewCollector()
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "alloc", AllocBytes: 4096})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "alloc", AllocBytes: 8192})
+	c.RecordIoctl(testTarget("pod-b"), IoctlCall{Kind: "alloc"})
+
+	got := gather(t, c)
+
+	assertMetric(t, got, "kubenpu_alloc_bytes_total{"+podALabels+"}", 12288)
+	assertNoMetric(t, got, "kubenpu_alloc_bytes_total{"+strings.Replace(podALabels, "pod-a", "pod-b", 1))
+}
+
+func TestLastSubmit(t *testing.T) {
+	c := NewCollector()
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "submit", SubmitTAI: 1037 * uint64(time.Second)})
+	c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "submit", SubmitTAI: 1036 * uint64(time.Second)})
+
+	assertNoMetric(t, gather(t, c), "kubenpu_last_submit_timestamp_seconds")
+
+	c.SetTAIOffsetSource(func() (time.Duration, error) {
+		return 37 * time.Second, nil
+	})
+	assertMetric(t, gather(t, c), "kubenpu_last_submit_timestamp_seconds{"+podALabels+"}", 1000)
+
+	c.SetTAIOffsetSource(func() (time.Duration, error) {
+		return 0, errors.New("clock failed")
+	})
+	assertNoMetric(t, gather(t, c), "kubenpu_last_submit_timestamp_seconds")
+}
+
+func TestRecordJob(t *testing.T) {
+	c := NewCollector()
+	c.RecordJob(testTarget("pod-a"), time.Second)
+	c.RecordJob(testTarget("pod-a"), 500*time.Millisecond)
+
+	assertMetric(t, gather(t, c), "kubenpu_job_inflight_seconds_total{"+podALabels+"}", 1.5)
+}
+
+func TestDeviceStats(t *testing.T) {
+	c := NewCollector()
+	c.SetDeviceStatsSource(func() []DeviceStats {
+		return []DeviceStats{
+			{Device: "a", Vendor: "ivpu", Busy: 1500 * time.Millisecond, HasBusy: true},
+			{Device: "b", Vendor: "amdgpu", MemoryUsedBytes: 0, HasMemoryUsed: true},
+		}
+	})
+
+	got := gather(t, c)
+
+	assertMetric(t, got, "kubenpu_device_busy_seconds_total{device=a,vendor=ivpu}", 1.5)
+	assertMetric(t, got, "kubenpu_device_memory_used_bytes{device=b,vendor=amdgpu}", 0)
+	assertNoMetric(t, got, "kubenpu_device_busy_seconds_total{device=b")
+	assertNoMetric(t, got, "kubenpu_device_memory_used_bytes{device=a")
+}
+
+func TestPruneContainers(t *testing.T) {
+	const retention = 5 * time.Minute
+	start := time.Unix(1000, 0)
+	podA := "kubenpu_ioctl_total{container=app,device=0000:00:02.0,kind=submit,namespace=default,pod=pod-a,vendor=i915}"
+	podB := strings.Replace(podA, "pod-a", "pod-b", 1)
+	live := map[Container]struct{}{testTarget("pod-b").Container: {}}
+
+	newCollector := func() *Collector {
+		c := NewCollector()
+		c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "submit"})
+		c.RecordIoctl(testTarget("pod-b"), IoctlCall{Kind: "submit"})
+		second := testTarget("pod-a")
+		second.Device = "0000:00:03.0"
+		c.RecordIoctl(second, IoctlCall{Kind: "submit"})
+		return c
+	}
+
+	t.Run("gone container is removed after retention", func(t *testing.T) {
+		c := newCollector()
+
+		c.PruneContainers(live, start, retention)
+		c.PruneContainers(live, start.Add(retention-time.Second), retention)
+		assertMetric(t, gather(t, c), podA, 1)
+
+		c.PruneContainers(live, start.Add(retention), retention)
+		got := gather(t, c)
+		assertMetric(t, got, podB, 1)
+		for name := range got {
+			if strings.Contains(name, "pod=pod-a") {
+				t.Errorf("metric %s is present, want absent", name)
+			}
+		}
+
+		if len(c.absentSince) != 0 {
+			t.Errorf("absentSince has %d entries, want 0", len(c.absentSince))
+		}
+	})
+
+	t.Run("container seen again is kept", func(t *testing.T) {
+		c := newCollector()
+		both := map[Container]struct{}{
+			testTarget("pod-a").Container: {},
+			testTarget("pod-b").Container: {},
+		}
+
+		c.PruneContainers(live, start, retention)
+		c.PruneContainers(both, start.Add(time.Minute), retention)
+		c.PruneContainers(live, start.Add(retention), retention)
+
+		assertMetric(t, gather(t, c), podA, 1)
+	})
+
+	t.Run("new activity restarts retention", func(t *testing.T) {
+		c := newCollector()
+
+		c.PruneContainers(live, start, retention)
+		c.RecordIoctl(testTarget("pod-a"), IoctlCall{Kind: "submit"})
+		c.PruneContainers(live, start.Add(retention), retention)
+
+		assertMetric(t, gather(t, c), podA, 2)
+	})
 }

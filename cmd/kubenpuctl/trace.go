@@ -262,10 +262,8 @@ func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discov
 			continue
 		}
 
-		for nr, kind := range vendor.Ioctls() {
-			if err := l.AddIoctl(vendorID, nr, uint8(kind)); err != nil {
-				return registered, err
-			}
+		if err := l.AddVendorIoctls(vendorID, vendor); err != nil {
+			return registered, err
 		}
 		vendorsLoaded[vendorName] = true
 	}

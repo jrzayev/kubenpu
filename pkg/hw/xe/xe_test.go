@@ -1,6 +1,7 @@
 package xe
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
@@ -58,5 +59,16 @@ func TestRegistered(t *testing.T) {
 
 	if hw.GetVendorID("xe") == 0 {
 		t.Error("GetVendorID(xe) = 0, want non-zero")
+	}
+}
+
+func TestAllocSizeOffsets(t *testing.T) {
+	want := map[uint32]uint16{
+		0x41: 8,
+	}
+
+	got := (&Vendor{}).AllocSizeOffsets()
+	if !maps.Equal(got, want) {
+		t.Errorf("AllocSizeOffsets() = %v, want %v", got, want)
 	}
 }

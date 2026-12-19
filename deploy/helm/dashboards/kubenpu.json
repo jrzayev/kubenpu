@@ -673,6 +673,296 @@
       ]
     },
     {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Wait latency p95 by pod",
+      "description": "95th percentile time a wait call blocked the application.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (namespace, pod, le) (rate(kubenpu_ioctl_duration_seconds_bucket{kind=\"wait\", node=~\"$node\", namespace=~\"$namespace\", pod=~\"$pod\", vendor=~\"$vendor\"}[$__rate_interval])))",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Failed calls by pod",
+      "description": "Calls that returned an error. A wait that times out can be normal polling.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod, kind, errno) (rate(kubenpu_ioctl_errors_total{node=~\"$node\", namespace=~\"$namespace\", pod=~\"$pod\", vendor=~\"$vendor\"}[$__rate_interval]))",
+          "legendFormat": "{{namespace}}/{{pod}} {{kind}} {{errno}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Allocated bytes by pod",
+      "description": "Bytes requested by successful alloc calls. Frees are not subtracted.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod) (rate(kubenpu_alloc_bytes_total{node=~\"$node\", namespace=~\"$namespace\", pod=~\"$pod\", vendor=~\"$vendor\"}[$__rate_interval]))",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Jobs in flight by pod",
+      "description": "Average number of submitted and not yet finished jobs, including queueing. ivpu only.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod) (rate(kubenpu_job_inflight_seconds_total{node=~\"$node\", namespace=~\"$namespace\", pod=~\"$pod\", vendor=~\"$vendor\"}[$__rate_interval]))",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Time since last submit",
+      "description": "Time since the last successful submit of a pod.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "time() - max by (namespace, pod) (kubenpu_last_submit_timestamp_seconds{node=~\"$node\", namespace=~\"$namespace\", pod=~\"$pod\", vendor=~\"$vendor\"})",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 11,
       "type": "table",
       "title": "Top pods in range",
@@ -685,7 +975,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 38
       },
       "fieldConfig": {
         "defaults": {},
@@ -738,7 +1028,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 46
       },
       "panels": []
     },
@@ -755,7 +1045,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 31
+        "y": 47
       },
       "fieldConfig": {
         "defaults": {
@@ -813,7 +1103,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 31
+        "y": 47
       },
       "fieldConfig": {
         "defaults": {},
@@ -859,6 +1149,122 @@
       ]
     },
     {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Device utilization",
+      "description": "Share of time the device was executing jobs. ivpu only.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 55
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (node, device, vendor) (rate(kubenpu_device_busy_seconds_total{node=~\"$node\", vendor=~\"$vendor\"}[$__rate_interval]))",
+          "legendFormat": "{{node}} {{device}} {{vendor}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Device memory used",
+      "description": "Memory in use on the device. ivpu and amdgpu only.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 55
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (node, device, vendor) (kubenpu_device_memory_used_bytes{node=~\"$node\", vendor=~\"$vendor\"})",
+          "legendFormat": "{{node}} {{device}} {{vendor}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 15,
       "type": "row",
       "title": "Agent health",
@@ -867,7 +1273,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 63
       },
       "panels": []
     },
@@ -875,7 +1281,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Dropped events by reason",
-      "description": "not_pod is normal for host processes. queue_full and ringbuf_full mean lost counts.",
+      "description": "not_pod is normal for host processes. Every other reason means lost counts.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -884,7 +1290,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 40
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
@@ -942,7 +1348,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 40
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
@@ -1000,7 +1406,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 40
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {

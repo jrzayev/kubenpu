@@ -28,7 +28,26 @@ func (v *Vendor) Weight(cmd uint32, payload []byte) uint64 {
 }
 
 func (v *Vendor) DeviceStats(d discovery.Device) (hw.Stats, error) {
-	return hw.Stats{}, hw.ErrNotSupported
+	busyUs, hasBusy, err := hw.ReadUintAttr(d.SysfsPath, "npu_busy_time_us")
+	if err != nil {
+		return hw.Stats{}, err
+	}
+
+	memoryUsed, hasMemoryUsed, err := hw.ReadUintAttr(d.SysfsPath, "npu_memory_utilization")
+	if err != nil {
+		return hw.Stats{}, err
+	}
+
+	if !hasBusy && !hasMemoryUsed {
+		return hw.Stats{}, hw.ErrNotSupported
+	}
+
+	return hw.Stats{
+		BusyNs:          busyUs * 1000,
+		MemoryUsedBytes: memoryUsed,
+		HasBusy:         hasBusy,
+		HasMemoryUsed:   hasMemoryUsed,
+	}, nil
 }
 
 var _ hw.Vendor = (*Vendor)(nil)

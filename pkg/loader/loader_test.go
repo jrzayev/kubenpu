@@ -12,9 +12,10 @@ func TestBPFTypeSizes(t *testing.T) {
 		got  uintptr
 		want uintptr
 	}{
-		{"event", unsafe.Sizeof(bpfEvent{}), 32},
+		{"event", unsafe.Sizeof(bpfEvent{}), 56},
 		{"device_key", unsafe.Sizeof(bpfDeviceKey{}), 8},
 		{"ioctl_key", unsafe.Sizeof(bpfIoctlKey{}), 8},
+		{"ioctl_desc", unsafe.Sizeof(bpfIoctlDesc{}), 4},
 	}
 
 	for _, tt := range tests {
@@ -59,7 +60,7 @@ func TestLoadAndAttach(t *testing.T) {
 		t.Fatalf("AddDevice() error = %v", err)
 	}
 
-	if err := l.AddIoctl(1, 0x69, 1); err != nil {
+	if err := l.AddIoctl(1, Ioctl{Nr: 0x69, Kind: 1}); err != nil {
 		t.Fatalf("AddIoctl() error = %v", err)
 	}
 
@@ -82,5 +83,9 @@ func TestLoadAndAttach(t *testing.T) {
 
 	if dropped != 0 {
 		t.Errorf("DroppedEvents() = %d, want 0", dropped)
+	}
+
+	if _, err := l.SkippedEvents(); err != nil {
+		t.Errorf("SkippedEvents() error = %v", err)
 	}
 }
