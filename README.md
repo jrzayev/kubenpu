@@ -425,6 +425,14 @@ It asks for the output of `kubenpuctl check` and `kubenpuctl trace --all`.
   `SYNCOBJ_TIMELINE_WAIT`, with a real Mesa workload.
 - Google TPU. Its driver does not use `drm_ioctl`, so it needs a different
   hook. This is still being researched.
+- NVIDIA. CUDA uses its own ioctls on `/dev/nvidia*`, not `drm_ioctl`. Two
+  options to test and compare, for overhead and for how well calls map to
+  submit, alloc and wait:
+  - kprobes on the ioctl handlers of `nvidia.ko` and `nvidia-uvm.ko`. These
+    modules are often built without BTF, so fentry cannot attach to them.
+  - stable tracepoints in [nvdriver](https://github.com/nvdriver/nvdriver), the
+    open Rust replacement for the NVIDIA kernel driver. The plan is to propose
+    them upstream and hook them if they are accepted.
 - BPF LSM, so KubeNPU could also allow or block a pod's access to a
   device, not only observe it.
 
