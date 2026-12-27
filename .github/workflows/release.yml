@@ -77,7 +77,7 @@ jobs:
           helm push "/tmp/kubenpu-${{ needs.verify-version.outputs.version }}.tgz" \
             "oci://$REGISTRY/${{ github.repository_owner }}/charts"
 
-      - uses: oras-project/setup-oras@v1
+      - uses: oras-project/setup-oras@v2
         if: vars.ARTIFACTHUB_REPOSITORY_ID != ''
 
       - name: push artifact hub metadata
