@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type HostMap struct {
 	index    *Index
 	procRoot string
+
+	cgroupIndexRebuilds atomic.Uint64
 }
 
 func unitFromCgroupPath(cgroupPath string) string {
@@ -129,6 +132,8 @@ func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, er
 			return ContainerInfo{}, ErrNotIndexed
 		}
 
+		h.cgroupIndexRebuilds.Add(1)
+
 		cgroupPath, err = h.index.Lookup(cgroupID)
 	}
 
@@ -137,6 +142,10 @@ func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, er
 	}
 
 	return hostContainerInfo(h.procRoot, cgroupPath, tgid), nil
+}
+
+func (h *HostMap) CgroupIndexRebuilds() uint64 {
+	return h.cgroupIndexRebuilds.Load()
 }
 
 func (h *HostMap) ListContainers() (map[ContainerInfo]struct{}, error) {

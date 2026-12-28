@@ -3,15 +3,17 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
-	"github.com/jrzayev/kubenpu/pkg/ivpujob"
+	"github.com/jrzayev/kubenpu/pkg/jobtrace"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
+	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -72,7 +74,7 @@ func TestPipelineRecords(t *testing.T) {
 	p.handle(queueItem{ioctl: failed})
 
 	p.handle(queueItem{ioctl: loader.Event{Major: 261, Kind: uint8(hw.KindAlloc), AllocBytes: 4096}})
-	p.handle(queueItem{job: ivpujob.Event{Major: 261, DurationNs: uint64(2 * time.Second)}, isJob: true})
+	p.handle(queueItem{job: jobtrace.Event{Major: 261, DurationNs: uint64(2 * time.Second)}, isJob: true})
 
 	got := gatherValues(t, p.collector)
 	base := "container=app,device=0000:00:0b.0,"
@@ -84,6 +86,7 @@ func TestPipelineRecords(t *testing.T) {
 		"kubenpu_last_submit_timestamp_seconds{" + base + tail:                   5,
 		"kubenpu_alloc_bytes_total{" + base + tail:                               4096,
 		"kubenpu_job_inflight_seconds_total{" + base + tail:                      2,
+		"kubenpu_jobs_total{" + base + tail:                                      1,
 	}
 	for name, value := range want {
 		if got[name] != value {
@@ -110,7 +113,7 @@ func TestPipelineDrops(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newTestPipeline(podmap.ContainerInfo{}, tt.err)
 			p.handle(queueItem{ioctl: loader.Event{Major: tt.major, Kind: uint8(hw.KindSubmit)}})
-			p.handle(queueItem{job: ivpujob.Event{Major: uint32(tt.major)}, isJob: true})
+			p.handle(queueItem{job: jobtrace.Event{Major: uint32(tt.major)}, isJob: true})
 
 			got := gatherValues(t, p.collector)
 			if value := got["kubenpu_events_dropped_total{reason="+tt.reason+"}"]; value != 2 {
@@ -123,6 +126,67 @@ func TestPipelineDrops(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPipelineJobTGID(t *testing.T) {
+	p := newTestPipeline(podmap.ContainerInfo{}, nil)
+
+	var got uint32
+	p.containerInfo = func(_ uint64, tgid uint32) (podmap.ContainerInfo, error) {
+		got = tgid
+		return podmap.ContainerInfo{}, nil
+	}
+
+	p.handle(queueItem{job: jobtrace.Event{Major: 261, TGID: 42}, isJob: true})
+	if got != 42 {
+		t.Errorf("containerInfo() tgid = %d, want 42", got)
+	}
+}
+
+func TestPipelineOpenAtStart(t *testing.T) {
+	const name = "kubenpu_device_open_at_start{container=app,device=0000:00:0b.0,namespace=ns,pod=pod,vendor=ivpu}"
+	item := queueItem{open: openfiles.Holder{Major: 261, TGID: 42}, isOpen: true}
+
+	p := newTestPipeline(podmap.ContainerInfo{Namespace: "ns", PodName: "pod", ContainerName: "app"}, nil)
+	p.handle(item)
+	if got := gatherValues(t, p.collector)[name]; got != 1 {
+		t.Errorf("%s = %v, want 1", name, got)
+	}
+
+	p = newTestPipeline(podmap.ContainerInfo{}, podmap.ErrNotPod)
+	p.handle(item)
+	got := gatherValues(t, p.collector)
+	if value := got["kubenpu_events_dropped_total{reason="+metrics.ReasonNotPod+"}"]; value != 0 {
+		t.Errorf("dropped{reason=%s} = %v, want 0", metrics.ReasonNotPod, value)
+	}
+	if _, ok := got[name]; ok {
+		t.Errorf("metric %s is present, want absent", name)
+	}
+}
+
+func TestUniqueHolders(t *testing.T) {
+	devices := map[deviceNode]deviceMeta{
+		{major: 226, minor: 0}:   {pciAddress: "a"},
+		{major: 226, minor: 128}: {pciAddress: "a"},
+		{major: 261, minor: 0}:   {pciAddress: "b"},
+	}
+
+	got := uniqueHolders([]openfiles.Holder{
+		{TGID: 1, Major: 226, Minor: 0},
+		{TGID: 1, Major: 226, Minor: 128},
+		{TGID: 1, Major: 261, Minor: 0},
+		{TGID: 2, Major: 226, Minor: 128},
+		{TGID: 2, Major: 1, Minor: 3},
+	}, devices)
+
+	want := []openfiles.Holder{
+		{TGID: 1, Major: 226, Minor: 0},
+		{TGID: 1, Major: 261, Minor: 0},
+		{TGID: 2, Major: 226, Minor: 128},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("uniqueHolders() = %+v, want %+v", got, want)
 	}
 }
 

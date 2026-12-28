@@ -85,6 +85,8 @@ kubenpu_ioctl_duration_seconds{pod,namespace,container,device,vendor,kind}
 kubenpu_alloc_bytes_total{pod,namespace,container,device,vendor}
 kubenpu_last_submit_timestamp_seconds{pod,namespace,container,device,vendor}
 kubenpu_job_inflight_seconds_total{pod,namespace,container,device,vendor}
+kubenpu_jobs_total{pod,namespace,container,device,vendor}
+kubenpu_device_open_at_start{pod,namespace,container,device,vendor}
 kubenpu_device_busy_seconds_total{device,vendor}
 kubenpu_device_memory_used_bytes{device,vendor}
 kubenpu_device_info{device,vendor,driver,pci_id,numa_node}
@@ -99,7 +101,9 @@ kubenpu_cgroup_index_rebuilds_total
 | `ioctl_duration_seconds` | histogram of the time spent inside the call. For `wait` it is how long the application was blocked, not device time | all vendors |
 | `alloc_bytes_total` | bytes requested by successful `alloc` calls. Frees are not subtracted, so it is not current usage | all except `habanalabs` |
 | `last_submit_timestamp_seconds` | time of the last successful submit | all vendors |
-| `job_inflight_seconds_total` | time from submit to completion, summed over finished jobs. It includes queueing, and overlapping jobs add up | `ivpu`, Linux 6.14+ |
+| `job_inflight_seconds_total` | time from submit to completion, summed over finished jobs. It includes queueing, and overlapping jobs add up | `ivpu`, Linux 6.14+, and `i915` |
+| `jobs_total` | finished jobs | same as `job_inflight_seconds_total` |
+| `device_open_at_start` | processes that had the device open when the agent started. It does not change afterwards | all vendors, needs `hostPID` in Kubernetes |
 | `device_busy_seconds_total` | time the device was executing jobs, from the driver | `ivpu`, Linux 6.11+ |
 | `device_memory_used_bytes` | memory in use, from the driver | `ivpu` on Linux 6.15+, `amdgpu` (VRAM) |
 
@@ -109,10 +113,16 @@ Useful queries:
 rate(kubenpu_device_busy_seconds_total[1m])
 histogram_quantile(0.95, sum by (namespace, pod, le) (rate(kubenpu_ioctl_duration_seconds_bucket{kind="wait"}[5m])))
 time() - kubenpu_last_submit_timestamp_seconds > 3600
+rate(kubenpu_job_inflight_seconds_total[5m]) / rate(kubenpu_jobs_total[5m])
 ```
 
 The first is device utilization from 0 to 1, the second the 95th percentile
-wait per pod, the third pods that used a device but have been idle for an hour.
+wait per pod, the third pods that used a device but have been idle for an hour,
+the fourth the average job time per pod, queueing included.
+
+On `i915` a job is one GPU request, and one submit can create several. It ends
+when the driver signals its fence, which can be later than the GPU finished if
+nothing waits for it.
 
 `device` is the PCI address, which survives reboots. `card1` does not, because
 its minor number can change. When scraped through the ServiceMonitor, every
@@ -136,6 +146,12 @@ Counts are never estimated, and a call that could not be counted is reported in
 Counting starts with the agent, not with the pod. Anything a pod did before
 that is missing, mostly `kind="alloc"`, which happens once at startup. The same
 applies after every DaemonSet rollout.
+
+`kubenpu_device_open_at_start` shows which pods this affects: a BPF iterator
+lists the processes that already have a device open. It only sees processes in
+the agent's PID namespace, so in Kubernetes it needs `hostPID=true` in Helm or
+the `components/host-pid` Kustomize component. It is off by default, and the
+metric is then absent.
 
 The series of a container are removed about five minutes after the container
 runtime stops listing it.
@@ -321,7 +337,8 @@ kubectl apply -k deploy/kustomize/base
 ```
 
 Optional components: `deploy/kustomize/components/servicemonitor`,
-`deploy/kustomize/components/accel` and `deploy/kustomize/components/sched-ext`.
+`deploy/kustomize/components/accel`, `deploy/kustomize/components/sched-ext` and
+`deploy/kustomize/components/host-pid`.
 
 #### Grafana Tanka
 
@@ -384,7 +401,8 @@ component, otherwise they are not found.
 The status covers call counting. Durations, errors, allocated bytes and the
 `ivpu` busy time, memory and job time were tested on Linux 7.0 in a VM with a
 test driver, not yet on real accelerators. The eBPF programs also load on
-Linux 6.1.
+Linux 6.1. `i915` job time and `device_open_at_start` were tested on Linux 6.8
+in an arm64 VM with a test driver.
 
 `i915` waits include the generic `SYNCOBJ_WAIT` and `SYNCOBJ_TIMELINE_WAIT`
 ioctls, which Mesa uses. On `xe` and `amdgpu` these are not counted, so `wait`
@@ -418,8 +436,8 @@ It asks for the output of `kubenpuctl check` and `kubenpuctl trace --all`.
 
 - Validate `qaic`, `habanalabs`, `xe`, `amdxdna` and `amdgpu` on real hardware.
 - Validate the new metrics on real hardware: call duration, errors, allocated
-  bytes and last submit on all vendors, job time and device busy time on `ivpu`,
-  and device memory on `ivpu` and `amdgpu`. So far they are tested only in a VM
+  bytes and last submit on all vendors, job time on `ivpu` and `i915`, device
+  busy time on `ivpu`, and device memory on `ivpu` and `amdgpu`. So far they are tested only in a VM
   with a test driver, and `amdgpu` memory only in unit tests.
 - Validate the added `i915` ioctls, `GEM_CREATE_EXT`, `SYNCOBJ_WAIT` and
   `SYNCOBJ_TIMELINE_WAIT`, with a real Mesa workload.

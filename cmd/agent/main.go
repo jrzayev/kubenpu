@@ -30,7 +30,7 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/ivpu"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/qaic"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/xe"
-	"github.com/jrzayev/kubenpu/pkg/ivpujob"
+	"github.com/jrzayev/kubenpu/pkg/jobtrace"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
@@ -39,7 +39,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
-const ivpuVendor = "ivpu"
+var jobTracers = map[string]func(debug bool) (*jobtrace.Tracer, error){
+	"i915": jobtrace.NewI915,
+	"ivpu": jobtrace.NewIvpu,
+}
 
 type deviceNode struct {
 	major uint32
@@ -107,7 +110,7 @@ func main() {
 
 	deviceMap := make(map[deviceNode]deviceMeta)
 	var statsDevices []statsDevice
-	hasIvpu := false
+	jobVendors := make(map[string]struct{})
 
 	for _, device := range devices {
 		vendor := hw.GetVendor(device)
@@ -118,8 +121,8 @@ func main() {
 
 		vendorID := hw.GetVendorID(vendor.Name())
 		statsDevices = append(statsDevices, statsDevice{device: device, vendor: vendor})
-		if vendor.Name() == ivpuVendor {
-			hasIvpu = true
+		if _, ok := jobTracers[vendor.Name()]; ok {
+			jobVendors[vendor.Name()] = struct{}{}
 		}
 
 		collector.SetDeviceInfo(
@@ -156,20 +159,21 @@ func main() {
 		log.Fatal(err)
 	}
 
-	var jobs *ivpujob.Tracer
-	if hasIvpu {
-		tracer, terr := ivpujob.New(*debugFlag)
+	var jobs []*jobtrace.Tracer
+	for name := range jobVendors {
+		tracer, terr := jobTracers[name](*debugFlag)
 		if terr != nil {
-			log.Printf("ivpu: job time not available: %v", terr)
-		} else {
-			jobs = tracer
-
-			defer func(t *ivpujob.Tracer) {
-				if cerr := t.Close(); cerr != nil {
-					log.Print(cerr)
-				}
-			}(tracer)
+			log.Printf("%s: job time not available: %v", name, terr)
+			continue
 		}
+
+		jobs = append(jobs, tracer)
+
+		defer func(t *jobtrace.Tracer) {
+			if cerr := t.Close(); cerr != nil {
+				log.Print(cerr)
+			}
+		}(tracer)
 	}
 
 	var containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
@@ -212,13 +216,15 @@ func main() {
 
 		containerInfo = h.ContainerInfo
 		listContainers = h.ListContainers
+
+		collector.SetCgroupIndexRebuildsSource(h.CgroupIndexRebuilds)
 	}
 
 	droppedSources := []func() (uint64, error){l.DroppedEvents}
 	skippedSources := []func() (uint64, error){l.SkippedEvents}
-	if jobs != nil {
-		droppedSources = append(droppedSources, jobs.DroppedEvents)
-		skippedSources = append(skippedSources, jobs.SkippedEvents)
+	for _, tracer := range jobs {
+		droppedSources = append(droppedSources, tracer.DroppedEvents)
+		skippedSources = append(skippedSources, tracer.SkippedEvents)
 	}
 	collector.SetKernelDroppedSource(sumSources(droppedSources))
 	collector.SetKernelSkippedSource(sumSources(skippedSources))
@@ -299,8 +305,8 @@ func main() {
 			log.Printf("Error closing ring buffer reader: %v", err)
 		}
 
-		if jobs != nil {
-			if err := jobs.CloseReader(); err != nil {
+		for _, tracer := range jobs {
+			if err := tracer.CloseReader(); err != nil {
 				log.Printf("Error closing job ring buffer reader: %v", err)
 			}
 		}
@@ -341,13 +347,13 @@ func main() {
 		}
 	}()
 
-	if jobs != nil {
+	for _, tracer := range jobs {
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
 
 			for {
-				event, rerr := jobs.ReadEvent()
+				event, rerr := tracer.ReadEvent()
 				if errors.Is(rerr, ringbuf.ErrClosed) {
 					return
 				}
@@ -359,6 +365,14 @@ func main() {
 				enqueue(queueItem{job: event, isJob: true})
 			}
 		}()
+	}
+
+	holders, err := snapshotOpenDevices(deviceMap, *debugFlag)
+	if err != nil {
+		log.Printf("devices open at start not available: %v", err)
+	}
+	for _, holder := range holders {
+		queue <- queueItem{open: holder, isOpen: true}
 	}
 
 	fmt.Println("Starting agent")

@@ -7,9 +7,10 @@ import (
 	"time"
 
 	"github.com/jrzayev/kubenpu/pkg/hw"
-	"github.com/jrzayev/kubenpu/pkg/ivpujob"
+	"github.com/jrzayev/kubenpu/pkg/jobtrace"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
+	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
 	"golang.org/x/sys/unix"
 )
@@ -24,9 +25,11 @@ var kernelErrnos = map[int32]string{
 }
 
 type queueItem struct {
-	ioctl loader.Event
-	job   ivpujob.Event
-	isJob bool
+	ioctl  loader.Event
+	job    jobtrace.Event
+	open   openfiles.Holder
+	isJob  bool
+	isOpen bool
 }
 
 type pipeline struct {
@@ -39,6 +42,11 @@ type pipeline struct {
 func (p *pipeline) handle(item queueItem) {
 	if item.isJob {
 		p.handleJob(item.job)
+		return
+	}
+
+	if item.isOpen {
+		p.handleOpen(item.open)
 		return
 	}
 
@@ -66,13 +74,34 @@ func (p *pipeline) handleIoctl(event loader.Event) {
 	p.collector.RecordIoctl(target, call)
 }
 
-func (p *pipeline) handleJob(event ivpujob.Event) {
-	target, ok := p.resolve(deviceNode{major: event.Major, minor: event.Minor}, event.CgroupID, 0)
+func (p *pipeline) handleJob(event jobtrace.Event) {
+	target, ok := p.resolve(deviceNode{major: event.Major, minor: event.Minor}, event.CgroupID, event.TGID)
 	if !ok {
 		return
 	}
 
 	p.collector.RecordJob(target, durationFromNs(event.DurationNs))
+}
+
+func (p *pipeline) handleOpen(holder openfiles.Holder) {
+	device, ok := p.devices[deviceNode{major: holder.Major, minor: holder.Minor}]
+	if !ok {
+		return
+	}
+
+	info, err := p.containerInfo(holder.CgroupID, holder.TGID)
+	if err != nil {
+		if dropReason(err) == metrics.ReasonLookupError {
+			p.lookupErrors.Print(err)
+		}
+		return
+	}
+
+	p.collector.RecordOpenAtStart(metrics.Target{
+		Container: metricsContainer(info),
+		Device:    device.pciAddress,
+		Vendor:    device.vendor,
+	})
 }
 
 func (p *pipeline) resolve(node deviceNode, cgroupID uint64, tgid uint32) (metrics.Target, bool) {

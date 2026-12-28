@@ -251,6 +251,10 @@ func TestHostMapLateCgroup(t *testing.T) {
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
+
+	if rebuilds := h.CgroupIndexRebuilds(); rebuilds != 1 {
+		t.Errorf("CgroupIndexRebuilds() = %d, want 1", rebuilds)
+	}
 }
 
 func TestHostMapUnknownCgroup(t *testing.T) {

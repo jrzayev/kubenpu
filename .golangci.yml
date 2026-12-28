@@ -29,7 +29,7 @@ linters:
         - G304
   exclusions:
     rules:
-      - path: bpf_x86_bpfel\.go
+      - path: _x86_bpfel\.go
         linters:
           - errcheck
           - revive

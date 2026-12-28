@@ -25,6 +25,8 @@ config:
 
 mountAccel: false
 
+hostPID: false
+
 metrics:
   port: 8080
 

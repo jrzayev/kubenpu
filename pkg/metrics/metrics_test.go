@@ -228,8 +228,8 @@ func TestDescribe(t *testing.T) {
 		count++
 	}
 
-	if count != 13 {
-		t.Errorf("Describe() sent %d descriptors, want 13", count)
+	if count != 15 {
+		t.Errorf("Describe() sent %d descriptors, want 15", count)
 	}
 }
 
@@ -308,6 +308,18 @@ func TestRecordJob(t *testing.T) {
 	c.RecordJob(testTarget("pod-a"), 500*time.Millisecond)
 
 	assertMetric(t, gather(t, c), "kubenpu_job_inflight_seconds_total{"+podALabels+"}", 1.5)
+	assertMetric(t, gather(t, c), "kubenpu_jobs_total{"+podALabels+"}", 2)
+}
+
+func TestRecordOpenAtStart(t *testing.T) {
+	c := NewCollector()
+	c.RecordOpenAtStart(testTarget("pod-a"))
+	c.RecordOpenAtStart(testTarget("pod-a"))
+
+	got := gather(t, c)
+	assertMetric(t, got, "kubenpu_device_open_at_start{"+podALabels+"}", 2)
+	assertNoMetric(t, got, "kubenpu_ioctl_total")
+	assertNoMetric(t, got, "kubenpu_jobs_total")
 }
 
 func TestDeviceStats(t *testing.T) {

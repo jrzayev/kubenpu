@@ -46,6 +46,16 @@ struct job_event {
   __u64  duration_ns;
   __u32  major;
   __u32  minor;
+  __u32  tgid;
+  __u32  _pad;
+};
+
+struct open_file {
+  __u64  cgroup_id;
+  __u32  tgid;
+  __u32  major;
+  __u32  minor;
+  __u32  _pad;
 };
 
 #endif // KUBENPU_COMMON_H

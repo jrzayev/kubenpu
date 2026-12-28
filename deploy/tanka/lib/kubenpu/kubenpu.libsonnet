@@ -31,6 +31,8 @@
 
     mountAccel: false,
 
+    hostPID: false,
+
     metrics: { port: 8080 },
 
     service: {
@@ -158,7 +160,7 @@
         spec: {
           automountServiceAccountToken: false,
           terminationGracePeriodSeconds: c.terminationGracePeriodSeconds,
-          hostPID: false,
+          hostPID: c.hostPID,
           containers: [{
             name: 'agent',
             image: '%s:%s' % [c.image.repository, imageTag],

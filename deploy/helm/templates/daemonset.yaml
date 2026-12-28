@@ -33,7 +33,7 @@ spec:
       priorityClassName: {{ . }}
       {{- end }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      hostPID: false
+      hostPID: {{ .Values.hostPID }}
       containers:
         - name: agent
           image: {{ include "kubenpu.image" . }}

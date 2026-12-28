@@ -74,6 +74,8 @@ type targetSeries struct {
 	allocBytes    uint64
 	lastSubmitTAI uint64
 	jobInflight   time.Duration
+	jobs          uint64
+	openAtStart   uint64
 	hasAlloc      bool
 	hasSubmit     bool
 	hasJob        bool
@@ -108,6 +110,8 @@ type Collector struct {
 	allocBytesDesc      *prometheus.Desc
 	lastSubmitDesc      *prometheus.Desc
 	jobInflightDesc     *prometheus.Desc
+	jobsDesc            *prometheus.Desc
+	openAtStartDesc     *prometheus.Desc
 	deviceBusyDesc      *prometheus.Desc
 	deviceMemoryDesc    *prometheus.Desc
 	eventsDroppedDesc   *prometheus.Desc
@@ -165,6 +169,18 @@ func NewCollector() *Collector {
 			[]string{"namespace", "pod", "container", "device", "vendor"},
 			nil,
 		),
+		jobsDesc: prometheus.NewDesc(
+			"kubenpu_jobs_total",
+			"Total number of finished device jobs",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		openAtStartDesc: prometheus.NewDesc(
+			"kubenpu_device_open_at_start",
+			"Number of processes that had the device open when the agent started",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
 		deviceBusyDesc: prometheus.NewDesc(
 			"kubenpu_device_busy_seconds_total",
 			"Total time the device spent executing jobs",
@@ -217,6 +233,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.allocBytesDesc
 	ch <- c.lastSubmitDesc
 	ch <- c.jobInflightDesc
+	ch <- c.jobsDesc
+	ch <- c.openAtStartDesc
 	ch <- c.deviceBusyDesc
 	ch <- c.deviceMemoryDesc
 	ch <- c.eventsDroppedDesc
@@ -395,6 +413,22 @@ func (c *Collector) collectTargets(ch chan<- prometheus.Metric) {
 				series.jobInflight.Seconds(),
 				labels...,
 			)
+
+			ch <- prometheus.MustNewConstMetric(
+				c.jobsDesc,
+				prometheus.CounterValue,
+				float64(series.jobs),
+				labels...,
+			)
+		}
+
+		if series.openAtStart > 0 {
+			ch <- prometheus.MustNewConstMetric(
+				c.openAtStartDesc,
+				prometheus.GaugeValue,
+				float64(series.openAtStart),
+				labels...,
+			)
 		}
 	}
 }
@@ -491,7 +525,15 @@ func (c *Collector) RecordJob(t Target, inflight time.Duration) {
 
 	series := c.target(t)
 	series.jobInflight += inflight
+	series.jobs++
 	series.hasJob = true
+}
+
+func (c *Collector) RecordOpenAtStart(t Target) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.target(t).openAtStart++
 }
 
 func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, retention time.Duration) {
