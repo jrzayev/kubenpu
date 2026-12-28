@@ -32,6 +32,7 @@ type Config struct {
 	SysfsNodePath   string
 	SchedExt        bool
 	SchedHintTTL    time.Duration
+	Mode            string
 }
 
 func Load() Config {
@@ -54,6 +55,7 @@ func Load() Config {
 		SysfsNodePath:   getEnv("KUBENPU_SYSFS_NODE_PATH", "/sys/devices/system/node"),
 		SchedExt:        getEnvInt("KUBENPU_SCHED_EXT", 0) != 0,
 		SchedHintTTL:    getEnvTimeDuration("KUBENPU_SCHED_HINT_TTL", 30*time.Second),
+		Mode:            getEnv("KUBENPU_MODE", "k8s"),
 	}
 	return cfg
 }

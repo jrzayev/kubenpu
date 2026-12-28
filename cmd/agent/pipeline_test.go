@@ -44,10 +44,13 @@ func gatherValues(t *testing.T, c *metrics.Collector) map[string]float64 {
 func newTestPipeline(info podmap.ContainerInfo, err error) *pipeline {
 	return &pipeline{
 		devices: map[deviceNode]deviceMeta{
-			{major: 261, minor: 0}: {pciAddress: "0000:00:0b.0", vendor: "ivpu"},
+			{major: 261, minor: 0}: {
+				pciAddress: "0000:00:0b.0",
+				vendor:     "ivpu",
+			},
 		},
 		collector: metrics.NewCollector(),
-		containerInfo: func(uint64) (podmap.ContainerInfo, error) {
+		containerInfo: func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error) {
 			return info, err
 		},
 		lookupErrors: newRateLimitedLogger(time.Minute),

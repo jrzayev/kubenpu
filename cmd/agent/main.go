@@ -59,9 +59,19 @@ func main() {
 	register.MustRegister(collectors.NewGoCollector())
 	register.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
+	modeFlag := flag.String("mode", appConfig.Mode, "agent execution mode: k8s or host")
 	versionFlag := flag.Bool("version", false, "print version information")
 	debugFlag := flag.Bool("debug", appConfig.Debug, "enable debug logging")
 	flag.Parse()
+
+	if *modeFlag != "k8s" && *modeFlag != "host" {
+		fmt.Fprintf(os.Stderr, "unknown mode %q, want k8s or host\n", *modeFlag)
+		os.Exit(1)
+	}
+
+	if *modeFlag == "host" {
+		fmt.Println("Host mode enabled")
+	}
 
 	if *versionFlag {
 		fmt.Println("Version: ", appConfig.AppVersion)
@@ -162,13 +172,48 @@ func main() {
 		}
 	}
 
-	p, err := podmap.NewPodMap(appConfig.CgroupRootPath, appConfig.CriSocketPath,
-		appConfig.Interval, appConfig.CriTimeout, appConfig.CacheTTL)
-	if err != nil {
-		log.Fatal(err)
+	var containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
+	var listContainers func() (map[podmap.ContainerInfo]struct{}, error)
+
+	if *modeFlag == "k8s" {
+		p, err := podmap.NewPodMap(
+			appConfig.CgroupRootPath,
+			appConfig.CriSocketPath,
+			appConfig.Interval,
+			appConfig.CriTimeout,
+			appConfig.CacheTTL,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		containerInfo = func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error) {
+			return p.ContainerInfo(cgroupID)
+		}
+
+		listContainers = p.ListContainers
+
+		collector.SetCgroupIndexRebuildsSource(p.CgroupIndexRebuilds)
+
+		defer func() {
+			if cerr := p.Close(); cerr != nil {
+				log.Print(cerr)
+			}
+		}()
+	} else {
+		h, err := podmap.NewHostMap(
+			appConfig.CgroupRootPath,
+			"/proc",
+			appConfig.Interval,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		containerInfo = h.ContainerInfo
+		listContainers = h.ListContainers
 	}
 
-	collector.SetCgroupIndexRebuildsSource(p.CgroupIndexRebuilds)
 	droppedSources := []func() (uint64, error){l.DroppedEvents}
 	skippedSources := []func() (uint64, error){l.SkippedEvents}
 	if jobs != nil {
@@ -179,12 +224,6 @@ func main() {
 	collector.SetKernelSkippedSource(sumSources(skippedSources))
 	collector.SetDeviceStatsSource(newDeviceStatsReader(statsDevices).Read)
 	collector.SetTAIOffsetSource(taiOffset)
-
-	defer func(podMap *podmap.PodMap) {
-		if cerr := podMap.Close(); cerr != nil {
-			log.Print(cerr)
-		}
-	}(p)
 
 	if appConfig.SchedExt {
 		schedExt, serr := startSchedExt(appConfig, devices, *debugFlag)
@@ -229,7 +268,7 @@ func main() {
 
 	go func() {
 		if rerr := srv.Run(); rerr != nil {
-			log.Printf("Metrics server error: %v", rerr)
+			log.Fatalf("Metrics server error: %v", rerr)
 		}
 	}()
 
@@ -269,7 +308,9 @@ func main() {
 
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
 	defer stopPrune()
-	go pruneSeries(pruneCtx, collector, p.ListContainers)
+	if listContainers != nil {
+		go pruneSeries(pruneCtx, collector, listContainers)
+	}
 
 	queue := make(chan queueItem, appConfig.QueueSize)
 	var workers sync.WaitGroup
@@ -278,7 +319,7 @@ func main() {
 	events := &pipeline{
 		devices:       deviceMap,
 		collector:     collector,
-		containerInfo: p.ContainerInfo,
+		containerInfo: containerInfo,
 		lookupErrors:  newRateLimitedLogger(errorLogInterval),
 	}
 	readErrors := newRateLimitedLogger(errorLogInterval)

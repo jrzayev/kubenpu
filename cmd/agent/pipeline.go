@@ -32,7 +32,7 @@ type queueItem struct {
 type pipeline struct {
 	devices       map[deviceNode]deviceMeta
 	collector     *metrics.Collector
-	containerInfo func(cgroupID uint64) (podmap.ContainerInfo, error)
+	containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	lookupErrors  *rateLimitedLogger
 }
 
@@ -46,7 +46,8 @@ func (p *pipeline) handle(item queueItem) {
 }
 
 func (p *pipeline) handleIoctl(event loader.Event) {
-	target, ok := p.resolve(deviceNode{major: uint32(event.Major), minor: event.Minor}, event.CgroupID)
+	target, ok := p.resolve(deviceNode{major: uint32(event.Major),
+		minor: event.Minor}, event.CgroupID, event.TGID)
 	if !ok {
 		return
 	}
@@ -66,7 +67,7 @@ func (p *pipeline) handleIoctl(event loader.Event) {
 }
 
 func (p *pipeline) handleJob(event ivpujob.Event) {
-	target, ok := p.resolve(deviceNode{major: event.Major, minor: event.Minor}, event.CgroupID)
+	target, ok := p.resolve(deviceNode{major: event.Major, minor: event.Minor}, event.CgroupID, 0)
 	if !ok {
 		return
 	}
@@ -74,14 +75,14 @@ func (p *pipeline) handleJob(event ivpujob.Event) {
 	p.collector.RecordJob(target, durationFromNs(event.DurationNs))
 }
 
-func (p *pipeline) resolve(node deviceNode, cgroupID uint64) (metrics.Target, bool) {
+func (p *pipeline) resolve(node deviceNode, cgroupID uint64, tgid uint32) (metrics.Target, bool) {
 	device, ok := p.devices[node]
 	if !ok {
 		p.collector.IncEventsDropped(metrics.ReasonDeviceUnknown)
 		return metrics.Target{}, false
 	}
 
-	info, err := p.containerInfo(cgroupID)
+	info, err := p.containerInfo(cgroupID, tgid)
 	if err != nil {
 		reason := dropReason(err)
 		p.collector.IncEventsDropped(reason)
@@ -169,5 +170,5 @@ func taiOffset() (time.Duration, error) {
 		return 0, err
 	}
 
-	return time.Duration(tai.Nano() - realtime.Nano()), nil
+	return time.Duration(tai.Nano() - realtime.Nano()).Round(time.Second), nil
 }

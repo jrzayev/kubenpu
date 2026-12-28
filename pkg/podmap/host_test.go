@@ -1,0 +1,380 @@
+package podmap
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestUnitFromCgroupPath(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{
+			"/sys/fs/cgroup/system.slice/cups.service",
+			"cups.service",
+		},
+		{
+			"/sys/fs/cgroup/system.slice/systemd-udevd.service/udev",
+			"systemd-udevd.service",
+		},
+		{
+			"/user.slice/user@1000.service/app.slice/tunnel.service",
+			"tunnel.service",
+		},
+		{
+			"/user.slice/user@1000.service/app.slice/app-com.google.Chrome-3141.scope",
+			"app-com.google.Chrome-3141.scope",
+		},
+		{
+			"/sys/fs/cgroup",
+			"",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			got := unitFromCgroupPath(tt.path)
+			if got != tt.want {
+				t.Errorf("unitFromCgroupPath(%q) = %q, want %q",
+					tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnitName(t *testing.T) {
+	tests := []struct {
+		unit string
+		want string
+	}{
+		{"cups.service", "cups"},
+		{"session-2.scope", "session-2"},
+		{"app-com.google.Chrome-3141.scope", "com.google.Chrome"},
+		{`app-gnome-terminator\x2drs-2890.scope`, "terminator-rs"},
+		{"", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.unit, func(t *testing.T) {
+			got := unitName(tt.unit)
+			if got != tt.want {
+				t.Errorf("unitName(%q) = %q, want %q",
+					tt.unit, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProcessName(t *testing.T) {
+	procRoot := t.TempDir()
+
+	err := os.MkdirAll(filepath.Join(procRoot, "42"), 0755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(
+		filepath.Join(procRoot, "42", "comm"),
+		[]byte("python3\n"),
+		0644,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		tgid uint32
+		want string
+	}{
+		{42, "python3"},
+		{43, "unknown"},
+	}
+
+	for _, tt := range tests {
+		t.Run(strconv.FormatUint(uint64(tt.tgid), 10), func(t *testing.T) {
+			got := processName(procRoot, tt.tgid)
+			if got != tt.want {
+				t.Errorf("processName(%d) = %q, want %q",
+					tt.tgid, got, tt.want)
+			}
+		})
+	}
+}
+
+func inodeOf(t *testing.T, path string) uint64 {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("cannot get inode for %s", path)
+	}
+
+	return stat.Ino
+}
+
+func TestHostMapContainerInfo(t *testing.T) {
+	cgroupRoot := t.TempDir()
+	procRoot := t.TempDir()
+
+	cgroupPath := filepath.Join(
+		cgroupRoot,
+		"system.slice",
+		"llm.service",
+	)
+
+	if err := os.MkdirAll(cgroupPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cgroupID := inodeOf(t, cgroupPath)
+
+	if err := os.MkdirAll(filepath.Join(procRoot, "42"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(
+		filepath.Join(procRoot, "42", "comm"),
+		[]byte("python3\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		id   uint64
+		tgid uint32
+		want ContainerInfo
+	}{
+		{
+			name: "existing process",
+			id:   cgroupID,
+			tgid: 42,
+			want: ContainerInfo{
+				Namespace:     "_host",
+				PodName:       "llm",
+				ContainerName: "python3",
+			},
+		},
+		{
+			name: "finished process",
+			id:   cgroupID,
+			tgid: 43,
+			want: ContainerInfo{
+				Namespace:     "_host",
+				PodName:       "llm",
+				ContainerName: "unknown",
+			},
+		},
+		{
+			name: "no unit",
+			id:   inodeOf(t, cgroupRoot),
+			tgid: 42,
+			want: ContainerInfo{
+				Namespace:     "_host",
+				PodName:       "unknown",
+				ContainerName: "python3",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := h.ContainerInfo(tt.id, tt.tgid)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHostMapLateCgroup(t *testing.T) {
+	cgroupRoot := t.TempDir()
+	procRoot := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(procRoot, "42"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(
+		filepath.Join(procRoot, "42", "comm"),
+		[]byte("python3\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cgroupPath := filepath.Join(cgroupRoot, "system.slice", "late.service")
+
+	if err := os.MkdirAll(cgroupPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cgroupID := inodeOf(t, cgroupPath)
+
+	got, err := h.ContainerInfo(cgroupID, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := ContainerInfo{
+		Namespace:     "_host",
+		PodName:       "late",
+		ContainerName: "python3",
+	}
+
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestHostMapUnknownCgroup(t *testing.T) {
+	cgroupRoot := t.TempDir()
+	procRoot := t.TempDir()
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = h.ContainerInfo(1<<60, 42)
+
+	if !errors.Is(err, ErrNotIndexed) {
+		t.Errorf("got error %v, want %v", err, ErrNotIndexed)
+	}
+}
+
+func TestHostMapListContainers(t *testing.T) {
+	procRoot := t.TempDir()
+	cgroupRoot := t.TempDir()
+
+	pid42 := filepath.Join(procRoot, "42")
+	if err := os.MkdirAll(pid42, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pid42, "cgroup"),
+		[]byte("0::/system.slice/llm.service\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pid42, "comm"),
+		[]byte("python3\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	pid44 := filepath.Join(procRoot, "44")
+	if err := os.MkdirAll(pid44, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pid44, "cgroup"),
+		[]byte("0::/system.slice/llm.service\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pid44, "comm"),
+		[]byte("python3\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(procRoot, "43"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	sysPath := filepath.Join(procRoot, "sys")
+	if err := os.MkdirAll(sysPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(sysPath, "cgroup"),
+		[]byte("0::/system.slice/llm.service\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(sysPath, "comm"),
+		[]byte("python3\n"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := h.ListContainers()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 1 {
+		t.Fatalf("got %d containers, want 1: %+v", len(got), got)
+	}
+
+	want := ContainerInfo{
+		Namespace:     "_host",
+		PodName:       "llm",
+		ContainerName: "python3",
+	}
+
+	if _, ok := got[want]; !ok {
+		t.Errorf("container %+v not found in result: %+v", want, got)
+	}
+}
+
+func TestHostMapListContainersReadError(t *testing.T) {
+	cgroupRoot := t.TempDir()
+	procRoot := filepath.Join(t.TempDir(), "missing-proc")
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := h.ListContainers()
+
+	if err == nil {
+		t.Fatal("expected error for missing procRoot")
+	}
+
+	if got != nil {
+		t.Errorf("got containers %+v, want nil", got)
+	}
+}
