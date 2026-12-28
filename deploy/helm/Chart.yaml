@@ -24,5 +24,5 @@ annotations:
   artifacthub.io/links: |
     - name: Documentation
       url: https://github.com/jrzayev/kubenpu#readme
-    - name: Grafana dashboard
-      url: https://github.com/jrzayev/kubenpu/blob/main/deploy/helm/dashboards/kubenpu.json
+    - name: Grafana dashboards
+      url: https://github.com/jrzayev/kubenpu/tree/main/dashboards

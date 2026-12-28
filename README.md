@@ -350,15 +350,19 @@ tk apply environments/default
 
 Override `_config` in `environments/default/main.jsonnet`, same keys as Helm `values.yaml`.
 
-### Grafana dashboard
+### Grafana dashboards
 
-[`deploy/helm/dashboards/kubenpu.json`](deploy/helm/dashboards/kubenpu.json)
-shows calls, wait latency, errors and allocations per pod, device utilization
-and memory, the top pods and the agent's health. Import
-it in Grafana, or set `grafanaDashboard.enabled=true` in Helm to ship it as a
-ConfigMap for the Grafana sidecar (label `grafana_dashboard: "1"`, as in
-kube-prometheus-stack). Its node filter needs the `node` label that the
-ServiceMonitor adds.
+[`dashboards`](dashboards) has three dashboards:
+
+| dashboard | question it answers |
+|-----------|---------------------|
+| Overview | which devices are there, and which pods use them |
+| Pod | why is this pod slow: calls, latency, jobs, errors, memory requests |
+| Agent | can the numbers be trusted: lost events, and the agent's own CPU and memory |
+
+A click on a pod in Overview opens it in Pod. Import the files in Grafana. The
+node filter needs a `node` label: the ServiceMonitor adds it, with a plain
+Prometheus set it in the scrape config.
 
 ## Requirements
 
