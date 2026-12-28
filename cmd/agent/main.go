@@ -180,15 +180,15 @@ func main() {
 	var listContainers func() (map[podmap.ContainerInfo]struct{}, error)
 
 	if *modeFlag == "k8s" {
-		p, err := podmap.NewPodMap(
+		p, perr := podmap.NewPodMap(
 			appConfig.CgroupRootPath,
 			appConfig.CriSocketPath,
 			appConfig.Interval,
 			appConfig.CriTimeout,
 			appConfig.CacheTTL,
 		)
-		if err != nil {
-			log.Fatal(err)
+		if perr != nil {
+			log.Fatal(perr)
 		}
 
 		containerInfo = func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error) {
@@ -205,13 +205,13 @@ func main() {
 			}
 		}()
 	} else {
-		h, err := podmap.NewHostMap(
+		h, herr := podmap.NewHostMap(
 			appConfig.CgroupRootPath,
 			"/proc",
 			appConfig.Interval,
 		)
-		if err != nil {
-			log.Fatal(err)
+		if herr != nil {
+			log.Fatal(herr)
 		}
 
 		containerInfo = h.ContainerInfo
@@ -297,26 +297,24 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), appConfig.ShutdownTimeout)
 		defer cancel()
 
-		if err := srv.Shutdown(ctx); err != nil {
-			log.Printf("Error shutting down metrics server: %v", err)
+		if serr := srv.Shutdown(ctx); serr != nil {
+			log.Printf("Error shutting down metrics server: %v", serr)
 		}
 
-		if err := l.CloseReader(); err != nil {
-			log.Printf("Error closing ring buffer reader: %v", err)
+		if cerr := l.CloseReader(); cerr != nil {
+			log.Printf("Error closing ring buffer reader: %v", cerr)
 		}
 
 		for _, tracer := range jobs {
-			if err := tracer.CloseReader(); err != nil {
-				log.Printf("Error closing job ring buffer reader: %v", err)
+			if cerr := tracer.CloseReader(); cerr != nil {
+				log.Printf("Error closing job ring buffer reader: %v", cerr)
 			}
 		}
 	}()
 
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
 	defer stopPrune()
-	if listContainers != nil {
-		go pruneSeries(pruneCtx, collector, listContainers)
-	}
+	go pruneSeries(pruneCtx, collector, listContainers)
 
 	queue := make(chan queueItem, appConfig.QueueSize)
 	var workers sync.WaitGroup

@@ -231,7 +231,7 @@ func TestHostMapLateCgroup(t *testing.T) {
 
 	cgroupPath := filepath.Join(cgroupRoot, "system.slice", "late.service")
 
-	if err := os.MkdirAll(cgroupPath, 0755); err != nil {
+	if err = os.MkdirAll(cgroupPath, 0755); err != nil {
 		t.Fatal(err)
 	}
 
