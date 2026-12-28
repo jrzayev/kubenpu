@@ -39,7 +39,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
-var jobTracers = map[string]func(debug bool) (*jobtrace.Tracer, error){
+var jobTracers = map[string]func(minor uint32, debug bool) (*jobtrace.Tracer, error){
 	"i915": jobtrace.NewI915,
 	"ivpu": jobtrace.NewIvpu,
 }
@@ -110,7 +110,7 @@ func main() {
 
 	deviceMap := make(map[deviceNode]deviceMeta)
 	var statsDevices []statsDevice
-	jobVendors := make(map[string]struct{})
+	jobVendors := make(map[string]uint32)
 
 	for _, device := range devices {
 		vendor := hw.GetVendor(device)
@@ -122,7 +122,7 @@ func main() {
 		vendorID := hw.GetVendorID(vendor.Name())
 		statsDevices = append(statsDevices, statsDevice{device: device, vendor: vendor})
 		if _, ok := jobTracers[vendor.Name()]; ok {
-			jobVendors[vendor.Name()] = struct{}{}
+			jobVendors[vendor.Name()] = device.Nodes[0].Minor
 		}
 
 		collector.SetDeviceInfo(
@@ -160,8 +160,8 @@ func main() {
 	}
 
 	var jobs []*jobtrace.Tracer
-	for name := range jobVendors {
-		tracer, terr := jobTracers[name](*debugFlag)
+	for name, minor := range jobVendors {
+		tracer, terr := jobTracers[name](minor, *debugFlag)
 		if terr != nil {
 			log.Printf("%s: job time not available: %v", name, terr)
 			continue

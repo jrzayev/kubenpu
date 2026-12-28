@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"unsafe"
 
@@ -15,6 +16,8 @@ import (
 const (
 	ivpuJobTracepoint       = "job"
 	i915RequestTracepoint   = "i915_request_add"
+	fenceGroup              = "dma_fence"
+	fenceInitTracepoint     = "dma_fence_init"
 	fenceSignaledTracepoint = "dma_fence_signaled"
 )
 
@@ -27,6 +30,7 @@ type Event struct {
 }
 
 type hook struct {
+	group      string
 	tracepoint string
 	program    *ebpf.Program
 }
@@ -42,7 +46,16 @@ type Tracer struct {
 	closeReaderOnce sync.Once
 }
 
-func NewIvpu(debug bool) (*Tracer, error) {
+func NewIvpu(minor uint32, debug bool) (*Tracer, error) {
+	t, err := newIvpuJob(debug)
+	if errors.Is(err, os.ErrNotExist) {
+		return newIvpuFence(minor, debug)
+	}
+
+	return t, err
+}
+
+func newIvpuJob(debug bool) (*Tracer, error) {
 	objs := &ivpuObjects{}
 	if err := loadIvpuObjects(objs, collectionOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load ivpu job tracer: %w", err)
@@ -53,7 +66,33 @@ func NewIvpu(debug bool) (*Tracer, error) {
 	})
 }
 
-func NewI915(debug bool) (*Tracer, error) {
+func newIvpuFence(minor uint32, debug bool) (*Tracer, error) {
+	spec, err := loadIvpuFence()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load ivpu fence spec: %w", err)
+	}
+
+	v, ok := spec.Variables[ivpuFenceVarNpuMinor]
+	if !ok {
+		return nil, errors.New("npu_minor variable not found in bpf spec")
+	}
+
+	if err = v.Set(minor); err != nil {
+		return nil, fmt.Errorf("failed to set npu_minor: %w", err)
+	}
+
+	objs := &ivpuFenceObjects{}
+	if err = spec.LoadAndAssign(objs, collectionOptions(debug)); err != nil {
+		return nil, fmt.Errorf("failed to load ivpu fence tracer: %w", err)
+	}
+
+	return newTracer(objs, objs.JobEvents, objs.JobsDropped, []hook{
+		{group: fenceGroup, tracepoint: fenceSignaledTracepoint, program: objs.KubenpuIvpuFenceSignaled},
+		{group: fenceGroup, tracepoint: fenceInitTracepoint, program: objs.KubenpuIvpuFenceInit},
+	})
+}
+
+func NewI915(_ uint32, debug bool) (*Tracer, error) {
 	objs := &i915Objects{}
 	if err := loadI915Objects(objs, collectionOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load i915 job tracer: %w", err)
@@ -88,10 +127,7 @@ func newTracer(objs io.Closer, events, dropped *ebpf.Map, hooks []hook) (*Tracer
 	t.rb = rb
 
 	for _, h := range hooks {
-		l, lerr := link.AttachRawTracepoint(link.RawTracepointOptions{
-			Name:    h.tracepoint,
-			Program: h.program,
-		})
+		l, lerr := attachHook(h)
 		if lerr != nil {
 			return nil, errors.Join(fmt.Errorf("failed to attach to tracepoint %s: %w", h.tracepoint, lerr), t.Close())
 		}
@@ -101,6 +137,17 @@ func newTracer(objs io.Closer, events, dropped *ebpf.Map, hooks []hook) (*Tracer
 	}
 
 	return t, nil
+}
+
+func attachHook(h hook) (link.Link, error) {
+	if h.group != "" {
+		return link.Tracepoint(h.group, h.tracepoint, h.program, nil)
+	}
+
+	return link.AttachRawTracepoint(link.RawTracepointOptions{
+		Name:    h.tracepoint,
+		Program: h.program,
+	})
 }
 
 func (t *Tracer) ReadEvent() (Event, error) {

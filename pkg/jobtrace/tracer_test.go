@@ -21,6 +21,7 @@ func TestSpecLoads(t *testing.T) {
 	}{
 		{"ivpu", loadIvpu, []string{ivpuProgKubenpuIvpuJob}},
 		{"i915", loadI915, []string{i915ProgKubenpuI915RequestAdd, i915ProgKubenpuI915FenceSignaled}},
+		{"ivpuFence", loadIvpuFence, []string{ivpuFenceProgKubenpuIvpuFenceInit, ivpuFenceProgKubenpuIvpuFenceSignaled}},
 	}
 
 	for _, tt := range tests {
