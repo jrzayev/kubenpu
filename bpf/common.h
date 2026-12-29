@@ -51,6 +51,7 @@ struct job_event {
 };
 
 struct open_file {
+  __u64  file;
   __u64  cgroup_id;
   __u32  tgid;
   __u32  major;

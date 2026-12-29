@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,8 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/i915"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/ivpu"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/qaic"
+	_ "github.com/jrzayev/kubenpu/pkg/hw/tpu"
+	_ "github.com/jrzayev/kubenpu/pkg/hw/vfio"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/xe"
 	"github.com/jrzayev/kubenpu/pkg/jobtrace"
 	"github.com/jrzayev/kubenpu/pkg/loader"
@@ -93,35 +96,53 @@ func main() {
 		os.Exit(1)
 	}
 
+	vfioPciIDs, err := discovery.ParsePciIDs(appConfig.VfioPciIDs)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "KUBENPU_VFIO_PCI_IDS:", err)
+		os.Exit(1)
+	}
+
 	if *debugFlag {
 		fmt.Println("Debug mode enabled")
 	}
-
-	l, err := loader.NewLoader(*debugFlag)
-	if err != nil {
-		log.Fatalf("%+v", err)
-	}
-
-	defer func(loader *loader.Loader) {
-		if cerr := loader.Close(); cerr != nil {
-			log.Print(cerr)
-		}
-	}(l)
 
 	paths := discovery.Paths{
 		DriPath:        appConfig.DriPath,
 		AccelPath:      appConfig.AccelPath,
 		SysfsDriPath:   appConfig.SysfsDriPath,
 		SysfsAccelPath: appConfig.SysfsAccelPath,
+		SysfsVfioPath:  appConfig.SysfsVfioPath,
+		SysfsIommuPath: appConfig.SysfsIommuPath,
 	}
 
-	devices, err := discovery.Discover(paths)
+	devices, err := discovery.Discover(paths, vfioPciIDs)
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	drmDevices := slices.DeleteFunc(slices.Clone(devices), discovery.Device.IsVfio)
+
+	var l *loader.Loader
+	if len(drmDevices) > 0 || len(devices) == 0 {
+		l, err = loader.NewLoader(*debugFlag)
+	} else {
+		err = loader.CheckKernel()
+	}
+	if err != nil {
+		log.Fatalf("%+v", err)
+	}
+
+	if l != nil {
+		defer func(loader *loader.Loader) {
+			if cerr := loader.Close(); cerr != nil {
+				log.Print(cerr)
+			}
+		}(l)
+	}
+
 	deviceMap := make(map[deviceNode]deviceMeta)
 	var statsDevices []statsDevice
+	var vfioDevices []statsDevice
 	jobVendors := make(map[string]uint32)
 
 	for _, device := range devices {
@@ -153,7 +174,14 @@ func main() {
 				pciAddress: device.PciAddress,
 				vendor:     vendor.Name(),
 			}
+		}
 
+		if device.IsVfio() {
+			vfioDevices = append(vfioDevices, statsDevice{device: device, vendor: vendor})
+			continue
+		}
+
+		for _, node := range device.Nodes {
 			err = l.AddDevice(node.Major, node.Minor, vendorID)
 			if err != nil {
 				log.Fatal(err)
@@ -166,9 +194,11 @@ func main() {
 		}
 	}
 
-	err = l.Attach()
-	if err != nil {
-		log.Fatal(err)
+	if l != nil {
+		err = l.Attach()
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	var jobs []*jobtrace.Tracer
@@ -232,8 +262,11 @@ func main() {
 		collector.SetCgroupIndexRebuildsSource(h.CgroupIndexRebuilds)
 	}
 
-	droppedSources := []func() (uint64, error){l.DroppedEvents}
-	skippedSources := []func() (uint64, error){l.SkippedEvents}
+	var droppedSources, skippedSources []func() (uint64, error)
+	if l != nil {
+		droppedSources = append(droppedSources, l.DroppedEvents)
+		skippedSources = append(skippedSources, l.SkippedEvents)
+	}
 	for _, tracer := range jobs {
 		droppedSources = append(droppedSources, tracer.DroppedEvents)
 		skippedSources = append(skippedSources, tracer.SkippedEvents)
@@ -260,13 +293,34 @@ func main() {
 		collector.SetAccessPolicyMode(accessPolicy.Mode())
 	}
 
+	if len(vfioDevices) > 0 {
+		monitor, verr := startVfio(vfioDevices, deviceMap, collector, containerInfo, appConfig.Interval, *debugFlag)
+		switch {
+		case verr == nil:
+			log.Printf("vfio: hooks attached: devices=%d", len(vfioDevices))
+
+			defer func() {
+				if cerr := monitor.Close(); cerr != nil {
+					log.Print(cerr)
+				}
+			}()
+
+			droppedSources = append(droppedSources, monitor.tracer.DroppedEvents)
+			skippedSources = append(skippedSources, monitor.tracer.SkippedEvents)
+		case l == nil:
+			log.Fatalf("vfio: hooks not attached: %v", verr)
+		default:
+			log.Printf("vfio: hooks not attached, VFIO devices are not traced: %v", verr)
+		}
+	}
+
 	collector.SetKernelDroppedSource(sumSources(droppedSources))
 	collector.SetKernelSkippedSource(sumSources(skippedSources))
 	collector.SetDeviceStatsSource(newDeviceStatsReader(statsDevices).Read)
 	collector.SetTAIOffsetSource(taiOffset)
 
 	if appConfig.SchedExt {
-		schedExt, serr := startSchedExt(appConfig, devices, *debugFlag)
+		schedExt, serr := startSchedExt(appConfig, drmDevices, *debugFlag)
 		if serr != nil {
 			log.Printf("sched_ext: scheduler not loaded: %v", serr)
 		} else {
@@ -312,9 +366,11 @@ func main() {
 		}
 	}()
 
-	err = l.CreateReader()
-	if err != nil {
-		log.Fatal(err)
+	if l != nil {
+		err = l.CreateReader()
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	ready.Store(true)
@@ -322,7 +378,11 @@ func main() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
+	stopped := make(chan struct{})
+
 	go func() {
+		defer close(stopped)
+
 		sig := <-sigs
 		fmt.Println("\nReceived signal:", sig)
 
@@ -335,8 +395,10 @@ func main() {
 			log.Printf("Error shutting down metrics server: %v", serr)
 		}
 
-		if cerr := l.CloseReader(); cerr != nil {
-			log.Printf("Error closing ring buffer reader: %v", cerr)
+		if l != nil {
+			if cerr := l.CloseReader(); cerr != nil {
+				log.Printf("Error closing ring buffer reader: %v", cerr)
+			}
 		}
 
 		for _, tracer := range jobs {
@@ -438,7 +500,7 @@ func main() {
 
 	fmt.Println("Starting agent")
 
-	for {
+	for l != nil {
 		event, err := l.ReadEvent()
 		if errors.Is(err, ringbuf.ErrClosed) {
 			break
@@ -451,6 +513,7 @@ func main() {
 		enqueue(queueItem{ioctl: event})
 	}
 
+	<-stopped
 	readers.Wait()
 	close(queue)
 	workers.Wait()

@@ -80,6 +80,8 @@ spec:
               value: ""
             - name: KUBENPU_LSM_DENY_NAMESPACES
               value: ""
+            - name: KUBENPU_VFIO_PCI_IDS
+              value: ""
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

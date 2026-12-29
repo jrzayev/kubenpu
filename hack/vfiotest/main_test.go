@@ -1,0 +1,60 @@
+package main
+
+import (
+	"testing"
+	"time"
+	"unsafe"
+)
+
+func TestValidate(t *testing.T) {
+	valid := config{device: "0000:00:03.0", interrupts: 10, dmaMiB: 4, hold: time.Second}
+
+	tests := []struct {
+		name    string
+		change  func(*config)
+		wantErr bool
+	}{
+		{"valid", func(*config) {}, false},
+		{"long domain", func(c *config) { c.device = "10000:e1:00.0" }, false},
+		{"cdev without dma", func(c *config) { c.cdev, c.dmaMiB = true, 0 }, false},
+		{"empty device", func(c *config) { c.device = "" }, true},
+		{"path as device", func(c *config) { c.device = "../0000:00:03.0" }, true},
+		{"negative interrupts", func(c *config) { c.interrupts = -1 }, true},
+		{"too many interrupts", func(c *config) { c.interrupts = maxInterrupts + 1 }, true},
+		{"negative dma", func(c *config) { c.dmaMiB = -1 }, true},
+		{"too much dma", func(c *config) { c.dmaMiB = maxDMAMiB + 1 }, true},
+		{"negative hold", func(c *config) { c.hold = -time.Second }, true},
+		{"cdev with dma", func(c *config) { c.cdev = true }, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := valid
+			tt.change(&cfg)
+
+			if err := cfg.validate(); (err != nil) != tt.wantErr {
+				t.Errorf("validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestArgumentSizes(t *testing.T) {
+	tests := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"dma_map", unsafe.Sizeof(dmaMap{}), 32},
+		{"dma_unmap", unsafe.Sizeof(dmaUnmap{}), 24},
+		{"region_info", unsafe.Sizeof(regionInfo{}), 32},
+		{"irq_set", unsafe.Sizeof(irqSet{}), 24},
+		{"bind_iommufd", unsafe.Sizeof(bindIommufd{}), 16},
+	}
+
+	for _, tt := range tests {
+		if tt.got != tt.want {
+			t.Errorf("sizeof(%s) = %d, want %d", tt.name, tt.got, tt.want)
+		}
+	}
+}

@@ -21,6 +21,9 @@ type Config struct {
 	AccelPath       string
 	SysfsDriPath    string
 	SysfsAccelPath  string
+	SysfsVfioPath   string
+	SysfsIommuPath  string
+	VfioPciIDs      []string
 	CgroupRootPath  string
 	CriSocketPath   string
 	Interval        time.Duration
@@ -48,6 +51,9 @@ func Load() Config {
 		AccelPath:       getEnv("KUBENPU_ACCEL_PATH", "/dev/accel"),
 		SysfsDriPath:    getEnv("KUBENPU_SYSFS_DRI_PATH", "/sys/class/drm"),
 		SysfsAccelPath:  getEnv("KUBENPU_SYSFS_ACCEL_PATH", "/sys/class/accel"),
+		SysfsVfioPath:   getEnv("KUBENPU_SYSFS_VFIO_PATH", "/sys/class/vfio"),
+		SysfsIommuPath:  getEnv("KUBENPU_SYSFS_IOMMU_PATH", "/sys/kernel/iommu_groups"),
+		VfioPciIDs:      getEnvList("KUBENPU_VFIO_PCI_IDS"),
 		CgroupRootPath:  getEnv("KUBENPU_CGROUP_ROOT_PATH", "/sys/fs/cgroup"),
 		CriSocketPath:   getEnv("KUBENPU_CRI_SOCKET_PATH", "/run/k3s/containerd/containerd.sock"),
 		Interval:        getEnvTimeDuration("KUBENPU_INTERVAL", 5*time.Second),

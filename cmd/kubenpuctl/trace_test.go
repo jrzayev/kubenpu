@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 )
@@ -200,5 +201,22 @@ func TestTraceCommandFlags(t *testing.T) {
 
 	if !found {
 		t.Fatal("trace command is not registered on root")
+	}
+}
+
+func TestRegisterTraceDevicesSkipsVfio(t *testing.T) {
+	devices := []discovery.Device{
+		{DriverName: "vfio-pci", PciID: "1ae0:0063", PciAddress: "0000:00:04.0", Nodes: []discovery.Node{{Major: 240}}},
+		{DriverName: "vfio-pci", PciID: "8086:5917", PciAddress: "0000:00:05.0", Nodes: []discovery.Node{{Major: 240, Minor: 1}}},
+	}
+
+	for _, all := range []bool{false, true} {
+		a := newTraceAggregator(procComm)
+
+		registered, err := registerTraceDevices(nil, a, devices, all)
+		if err != nil || registered != 0 || len(a.nodes) != 0 {
+			t.Errorf("registerTraceDevices(all=%v) = %d, %v with %d nodes, want 0, nil without nodes",
+				all, registered, err, len(a.nodes))
+		}
 	}
 }

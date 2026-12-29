@@ -86,6 +86,8 @@ func TestNewCollectorInitialState(t *testing.T) {
 	assertNoMetric(t, got, "kubenpu_last_submit_timestamp_seconds")
 	assertNoMetric(t, got, "kubenpu_job_inflight_seconds_total")
 	assertNoMetric(t, got, "kubenpu_device_")
+	assertNoMetric(t, got, "kubenpu_dma_")
+	assertNoMetric(t, got, "kubenpu_interrupts_")
 	assertNoMetric(t, got, "kubenpu_sched_ext")
 	assertNoMetric(t, got, "kubenpu_access_")
 	assertNoMetric(t, got, "kubenpu_events_dropped_total{reason="+ReasonRingbufFull+"}")
@@ -253,8 +255,8 @@ func TestDescribe(t *testing.T) {
 		count++
 	}
 
-	if count != 17 {
-		t.Errorf("Describe() sent %d descriptors, want 17", count)
+	if count != 20 {
+		t.Errorf("Describe() sent %d descriptors, want 20", count)
 	}
 }
 
@@ -362,6 +364,30 @@ func TestDeviceStats(t *testing.T) {
 	assertMetric(t, got, "kubenpu_device_memory_used_bytes{device=b,vendor=amdgpu}", 0)
 	assertNoMetric(t, got, "kubenpu_device_busy_seconds_total{device=b")
 	assertNoMetric(t, got, "kubenpu_device_memory_used_bytes{device=a")
+}
+
+func TestVfioMetrics(t *testing.T) {
+	const labels = "{container=app,device=0000:00:02.0,namespace=default,pod=pod-a,vendor=i915}"
+
+	c := NewCollector()
+	target := testTarget("pod-a")
+	c.SetOpenDevices(map[Target]uint64{target: 2})
+	c.SetDMAMapped(map[DMATarget]uint64{{Container: target.Container, Vendor: "tpu"}: 4096})
+	c.RecordInterrupts(target, 3)
+	c.RecordInterrupts(target, 4)
+
+	got := gather(t, c)
+	assertMetric(t, got, "kubenpu_device_open"+labels, 2)
+	assertMetric(t, got, "kubenpu_dma_mapped_bytes{container=app,namespace=default,pod=pod-a,vendor=tpu}", 4096)
+	assertMetric(t, got, "kubenpu_interrupts_total"+labels, 7)
+
+	c.SetOpenDevices(nil)
+	c.SetDMAMapped(nil)
+
+	got = gather(t, c)
+	assertNoMetric(t, got, "kubenpu_device_open")
+	assertNoMetric(t, got, "kubenpu_dma_mapped_bytes")
+	assertMetric(t, got, "kubenpu_interrupts_total"+labels, 7)
 }
 
 func TestPruneContainers(t *testing.T) {

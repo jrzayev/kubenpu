@@ -25,6 +25,9 @@ config:
   lsm: "off"
   lsmAllowNamespaces: ""
   lsmDenyNamespaces: ""
+  vfioPciIds: ""
+
+mountDri: true
 
 mountAccel: false
 

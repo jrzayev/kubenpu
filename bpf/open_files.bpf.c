@@ -39,6 +39,7 @@ int kubenpu_open_files(struct bpf_iter__task_file *ctx) {
   }
 
   struct open_file out = {};
+  out.file = (__u64)file;
   out.cgroup_id = task->cgroups->dfl_cgrp->kn->id;
   out.tgid = task->tgid;
   out.major = key.major;

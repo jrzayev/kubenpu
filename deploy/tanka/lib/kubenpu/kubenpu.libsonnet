@@ -30,7 +30,10 @@
       lsm: 'off',
       lsmAllowNamespaces: '',
       lsmDenyNamespaces: '',
+      vfioPciIds: '',
     },
+
+    mountDri: true,
 
     mountAccel: false,
 
@@ -134,6 +137,7 @@
     KUBENPU_LSM: c.config.lsm,
     KUBENPU_LSM_ALLOW_NAMESPACES: c.config.lsmAllowNamespaces,
     KUBENPU_LSM_DENY_NAMESPACES: c.config.lsmDenyNamespaces,
+    KUBENPU_VFIO_PCI_IDS: c.config.vfioPciIds,
   },
 
   local mount(name, path) = { name: name, mountPath: path, readOnly: true },
@@ -183,16 +187,16 @@
             volumeMounts: [
               mount('cgroupfs', c.config.cgroupRootPath),
               mount('sysfs', '/sys'),
-              mount('dri', c.config.driPath),
-            ] + (if c.mountAccel then [mount('accel', c.config.accelPath)] else []) + [
+            ] + (if c.mountDri then [mount('dri', c.config.driPath)] else [])
+            + (if c.mountAccel then [mount('accel', c.config.accelPath)] else []) + [
               mount('cri-socket', criSocketDir),
             ],
           }],
           volumes: [
             hostVolume('cgroupfs', c.config.cgroupRootPath),
             hostVolume('sysfs', '/sys'),
-            hostVolume('dri', c.config.driPath),
-          ] + (if c.mountAccel then [hostVolume('accel', c.config.accelPath)] else []) + [
+          ] + (if c.mountDri then [hostVolume('dri', c.config.driPath)] else [])
+          + (if c.mountAccel then [hostVolume('accel', c.config.accelPath)] else []) + [
             hostVolume('cri-socket', criSocketDir),
           ],
         }

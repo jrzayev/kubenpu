@@ -43,6 +43,29 @@ func TestVendorsRegistered(t *testing.T) {
 	}
 }
 
+func TestVfioVendorsRegistered(t *testing.T) {
+	tests := map[string]string{
+		"1ae0:0063": "tpu",
+		"8086:5917": "vfio",
+	}
+
+	for pciID, name := range tests {
+		vendor := hw.GetVendor(discovery.Device{DriverName: "vfio-pci", PciID: pciID})
+		if vendor == nil {
+			t.Errorf("GetVendor(%q) = nil, want %s", pciID, name)
+			continue
+		}
+
+		if got := vendor.Name(); got != name {
+			t.Errorf("GetVendor(%q).Name() = %q, want %q", pciID, got, name)
+		}
+
+		if hw.GetVendorID(name) == 0 {
+			t.Errorf("GetVendorID(%q) = 0, want non-zero", name)
+		}
+	}
+}
+
 func TestVendorIoctlsValid(t *testing.T) {
 	for _, driver := range []string{"i915", "intel_vpu", "qaic", "habanalabs", "xe", "amdxdna", "amdgpu"} {
 		vendor := hw.GetVendor(discovery.Device{DriverName: driver})

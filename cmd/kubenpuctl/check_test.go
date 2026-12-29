@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cilium/ebpf/btf"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 )
 
@@ -132,6 +133,71 @@ func TestCheckBPFLSM(t *testing.T) {
 		}
 		if want == statusWarn && !strings.Contains(r.Detail, "lsm=") {
 			t.Errorf("checkBPFLSM(%q).Detail = %q, want an lsm= hint", active, r.Detail)
+		}
+	}
+}
+
+func functionsSpec(t *testing.T, names ...string) *btf.Spec {
+	t.Helper()
+
+	types := make([]btf.Type, 0, len(names))
+	for _, name := range names {
+		types = append(types, &btf.Func{Name: name, Type: &btf.FuncProto{Return: &btf.Void{}}, Linkage: btf.StaticFunc})
+	}
+
+	builder, err := btf.NewBuilder(types, nil)
+	if err != nil {
+		t.Fatalf("NewBuilder() error = %v", err)
+	}
+
+	spec, err := builder.Spec()
+	if err != nil {
+		t.Fatalf("Spec() error = %v", err)
+	}
+
+	return spec
+}
+
+func TestVfioHooksResult(t *testing.T) {
+	hooks := []string{"eventfd_ctx_fdget", "vfio_msihandler", "vfio_pci_set_irqs_ioctl"}
+	vmlinux := btfSource{spec: functionsSpec(t, hooks[0])}
+	module := btfSource{module: "vfio_pci_core", spec: functionsSpec(t, hooks[1:]...)}
+	builtin := btfSource{spec: functionsSpec(t, hooks...)}
+
+	tests := []struct {
+		name    string
+		sources []btfSource
+		status  string
+		detail  string
+	}{
+		{"built in", []btfSource{builtin}, statusOK, "VFIO functions found in vmlinux BTF"},
+		{"module", []btfSource{vmlinux, module}, statusOK, "VFIO functions found in module BTF: vfio_pci_core"},
+		{"module not loaded", []btfSource{vmlinux}, statusFail,
+			"vfio_msihandler, vfio_pci_set_irqs_ioctl not found in kernel BTF, are the vfio modules loaded?"},
+	}
+
+	for _, tt := range tests {
+		if r := vfioHooksResult(hooks, tt.sources); r.Status != tt.status || r.Detail != tt.detail {
+			t.Errorf("%s: vfioHooksResult() = %+v, want %q, %q", tt.name, r, tt.status, tt.detail)
+		}
+	}
+}
+
+func TestOptionalCheck(t *testing.T) {
+	tests := []struct {
+		status   string
+		optional bool
+		want     string
+	}{
+		{statusFail, true, statusWarn},
+		{statusFail, false, statusFail},
+		{statusOK, true, statusOK},
+		{statusWarn, true, statusWarn},
+	}
+
+	for _, tt := range tests {
+		if got := optionalCheck(checkResult{Status: tt.status}, tt.optional).Status; got != tt.want {
+			t.Errorf("optionalCheck(%q, %v) = %q, want %q", tt.status, tt.optional, got, tt.want)
 		}
 	}
 }

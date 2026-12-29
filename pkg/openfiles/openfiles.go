@@ -17,6 +17,7 @@ type Device struct {
 }
 
 type Holder struct {
+	File     uint64
 	CgroupID uint64
 	TGID     uint32
 	Major    uint32
@@ -87,6 +88,7 @@ func decode(r io.Reader) ([]Holder, error) {
 	holders := make([]Holder, 0, len(files))
 	for _, file := range files {
 		holders = append(holders, Holder{
+			File:     file.File,
 			CgroupID: file.CgroupId,
 			TGID:     file.Tgid,
 			Major:    file.Major,

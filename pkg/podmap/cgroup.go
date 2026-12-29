@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -30,6 +31,7 @@ type PodCgroups struct {
 }
 
 type Index struct {
+	mu       sync.RWMutex
 	byInode  map[uint64]string
 	missed   map[uint64]time.Time
 	root     string
@@ -113,6 +115,9 @@ func BuildCgroupIndex(root string, interval time.Duration) (*Index, error) {
 }
 
 func (idx *Index) RebuildCgroupIndex(cgroupID uint64) (bool, error) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+
 	now := time.Now()
 	if missedAt, ok := idx.missed[cgroupID]; ok && now.Sub(missedAt) < idx.interval {
 		return false, nil
@@ -138,6 +143,9 @@ func (idx *Index) RebuildCgroupIndex(cgroupID uint64) (bool, error) {
 }
 
 func (idx *Index) Lookup(inode uint64) (string, error) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+
 	path, ok := idx.byInode[inode]
 	if !ok {
 		return "", ErrNotIndexed

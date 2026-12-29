@@ -43,6 +43,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.config.criSocketPath | dir -}}
 {{- end -}}
 
+{{- define "kubenpu.mountDri" -}}
+{{- if ne (toString .Values.mountDri) "false" -}}true{{- end -}}
+{{- end -}}
+
 {{- define "kubenpu.lsmMode" -}}
 {{- .Values.config.lsm | default "off" -}}
 {{- end -}}

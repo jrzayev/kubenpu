@@ -17,21 +17,25 @@ func snapshotOpenDevices(devices map[deviceNode]deviceMeta, debug bool) ([]openf
 		return nil, nil
 	}
 
-	if os.Getpid() == 1 {
-		return nil, errors.New("host PID namespace required, set hostPID")
-	}
-
 	nodes := make([]openfiles.Device, 0, len(devices))
 	for node := range devices {
 		nodes = append(nodes, openfiles.Device{Major: node.major, Minor: node.minor})
 	}
 
-	holders, err := openfiles.Snapshot(nodes, debug)
+	holders, err := snapshotHolders(nodes, debug)
 	if err != nil {
 		return nil, err
 	}
 
 	return uniqueHolders(holders, devices), nil
+}
+
+func snapshotHolders(nodes []openfiles.Device, debug bool) ([]openfiles.Holder, error) {
+	if os.Getpid() == 1 {
+		return nil, errors.New("host PID namespace required, set hostPID")
+	}
+
+	return openfiles.Snapshot(nodes, debug)
 }
 
 func uniqueHolders(holders []openfiles.Holder, devices map[deviceNode]deviceMeta) []openfiles.Holder {

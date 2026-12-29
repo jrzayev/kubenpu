@@ -30,9 +30,21 @@ func GetDeviceAddress(path string) (string, string, error) {
 }
 
 func ReadUevent(drmPath string) (map[string]string, error) {
-	devicePath := filepath.Join(drmPath, "device")
-	ueventPath := filepath.Join(devicePath, "uevent")
+	ueventPath := filepath.Join(drmPath, "device", "uevent")
 
+	uevent, err := parseUevent(ueventPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if uevent["DRIVER"] == "" {
+		return nil, fmt.Errorf("%s does not contain required field: DRIVER", ueventPath)
+	}
+
+	return uevent, nil
+}
+
+func parseUevent(ueventPath string) (map[string]string, error) {
 	uevent := make(map[string]string)
 
 	file, err := os.Open(ueventPath)
@@ -58,10 +70,6 @@ func ReadUevent(drmPath string) (map[string]string, error) {
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("failed to scan %s: %w", ueventPath, err)
-	}
-
-	if uevent["DRIVER"] == "" {
-		return nil, fmt.Errorf("%s does not contain required field: DRIVER", ueventPath)
 	}
 
 	return uevent, nil

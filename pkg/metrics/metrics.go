@@ -45,6 +45,11 @@ type Target struct {
 	Vendor    string
 }
 
+type DMATarget struct {
+	Container Container
+	Vendor    string
+}
+
 type IoctlCall struct {
 	Kind       string
 	Errno      string
@@ -77,6 +82,7 @@ type targetSeries struct {
 	jobs          uint64
 	openAtStart   uint64
 	accessDenied  uint64
+	interrupts    uint64
 	hasAlloc      bool
 	hasSubmit     bool
 	hasJob        bool
@@ -98,6 +104,8 @@ type Collector struct {
 	eventsDroppedTotal map[string]uint64
 	deviceInfo         map[deviceKey]struct{}
 	accessPolicyMode   string
+	openDevices        map[Target]uint64
+	dmaMapped          map[DMATarget]uint64
 
 	cgroupIndexRebuildsSource func() uint64
 	kernelDroppedSource       func() (uint64, error)
@@ -123,6 +131,9 @@ type Collector struct {
 	schedExtEventsDesc  *prometheus.Desc
 	accessDeniedDesc    *prometheus.Desc
 	accessPolicyDesc    *prometheus.Desc
+	deviceOpenDesc      *prometheus.Desc
+	dmaMappedDesc       *prometheus.Desc
+	interruptsDesc      *prometheus.Desc
 }
 
 func NewCollector() *Collector {
@@ -239,6 +250,24 @@ func NewCollector() *Collector {
 			[]string{"mode"},
 			nil,
 		),
+		deviceOpenDesc: prometheus.NewDesc(
+			"kubenpu_device_open",
+			"Number of processes that hold the VFIO device now",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		dmaMappedDesc: prometheus.NewDesc(
+			"kubenpu_dma_mapped_bytes",
+			"Bytes mapped for DMA of VFIO devices",
+			[]string{"namespace", "pod", "container", "vendor"},
+			nil,
+		),
+		interruptsDesc: prometheus.NewDesc(
+			"kubenpu_interrupts_total",
+			"Total number of interrupts sent by the VFIO device",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
 	}
 }
 
@@ -260,6 +289,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.schedExtEventsDesc
 	ch <- c.accessDeniedDesc
 	ch <- c.accessPolicyDesc
+	ch <- c.deviceOpenDesc
+	ch <- c.dmaMappedDesc
+	ch <- c.interruptsDesc
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
@@ -269,6 +301,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	defer c.mu.Unlock()
 
 	c.collectTargets(ch)
+	c.collectVfio(ch)
 
 	for reason, value := range c.eventsDroppedTotal {
 		ch <- prometheus.MustNewConstMetric(
@@ -466,6 +499,42 @@ func (c *Collector) collectTargets(ch chan<- prometheus.Metric) {
 				append(labels[:len(labels):len(labels)], c.accessPolicyMode)...,
 			)
 		}
+
+		if series.interrupts > 0 {
+			ch <- prometheus.MustNewConstMetric(
+				c.interruptsDesc,
+				prometheus.CounterValue,
+				float64(series.interrupts),
+				labels...,
+			)
+		}
+	}
+}
+
+func (c *Collector) collectVfio(ch chan<- prometheus.Metric) {
+	for target, processes := range c.openDevices {
+		ch <- prometheus.MustNewConstMetric(
+			c.deviceOpenDesc,
+			prometheus.GaugeValue,
+			float64(processes),
+			target.Container.Namespace,
+			target.Container.Pod,
+			target.Container.Name,
+			target.Device,
+			target.Vendor,
+		)
+	}
+
+	for target, bytes := range c.dmaMapped {
+		ch <- prometheus.MustNewConstMetric(
+			c.dmaMappedDesc,
+			prometheus.GaugeValue,
+			float64(bytes),
+			target.Container.Namespace,
+			target.Container.Pod,
+			target.Container.Name,
+			target.Vendor,
+		)
 	}
 }
 
@@ -577,6 +646,27 @@ func (c *Collector) RecordAccessDenied(t Target) {
 	defer c.mu.Unlock()
 
 	c.target(t).accessDenied++
+}
+
+func (c *Collector) RecordInterrupts(t Target, count uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.target(t).interrupts += count
+}
+
+func (c *Collector) SetOpenDevices(open map[Target]uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.openDevices = open
+}
+
+func (c *Collector) SetDMAMapped(mapped map[DMATarget]uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.dmaMapped = mapped
 }
 
 func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, retention time.Duration) {

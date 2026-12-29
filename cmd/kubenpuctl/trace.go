@@ -238,6 +238,10 @@ func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discov
 	vendorsLoaded := make(map[string]bool)
 
 	for _, d := range devices {
+		if d.IsVfio() {
+			continue
+		}
+
 		vendor := hw.GetVendor(d)
 		if vendor == nil && !all {
 			continue
@@ -301,7 +305,7 @@ var traceCmd = &cobra.Command{
 			return err
 		}
 
-		devices, err := discovery.Discover(discoveryPaths)
+		devices, err := discoverDevices()
 		if err != nil {
 			return err
 		}

@@ -41,6 +41,29 @@ func TestGetEnvTimeDuration(t *testing.T) {
 	})
 }
 
+func TestLoadVfio(t *testing.T) {
+	for _, key := range []string{"KUBENPU_VFIO_PCI_IDS", "KUBENPU_SYSFS_VFIO_PATH", "KUBENPU_SYSFS_IOMMU_PATH"} {
+		t.Setenv(key, "")
+	}
+
+	cfg := Load()
+	if cfg.VfioPciIDs != nil || cfg.SysfsVfioPath != "/sys/class/vfio" || cfg.SysfsIommuPath != "/sys/kernel/iommu_groups" {
+		t.Errorf("Load() VFIO = %v, %q, %q, want the defaults", cfg.VfioPciIDs, cfg.SysfsVfioPath, cfg.SysfsIommuPath)
+	}
+
+	t.Setenv("KUBENPU_VFIO_PCI_IDS", " 8086:5917, ,10DE:20b0,")
+	t.Setenv("KUBENPU_SYSFS_VFIO_PATH", "/host/vfio")
+	t.Setenv("KUBENPU_SYSFS_IOMMU_PATH", "/host/iommu_groups")
+
+	cfg = Load()
+	if want := []string{"8086:5917", "10DE:20b0"}; !slices.Equal(cfg.VfioPciIDs, want) {
+		t.Errorf("Load() VfioPciIDs = %v, want %v", cfg.VfioPciIDs, want)
+	}
+	if cfg.SysfsVfioPath != "/host/vfio" || cfg.SysfsIommuPath != "/host/iommu_groups" {
+		t.Errorf("Load() VFIO paths = %q, %q", cfg.SysfsVfioPath, cfg.SysfsIommuPath)
+	}
+}
+
 func TestLoadLSM(t *testing.T) {
 	for _, key := range []string{"KUBENPU_LSM", "KUBENPU_LSM_ALLOW_NAMESPACES", "KUBENPU_LSM_DENY_NAMESPACES"} {
 		t.Setenv(key, "")

@@ -19,9 +19,11 @@ type Paths struct {
 	AccelPath      string
 	SysfsDriPath   string
 	SysfsAccelPath string
+	SysfsVfioPath  string
+	SysfsIommuPath string
 }
 
-func Discover(paths Paths) ([]Device, error) {
+func Discover(paths Paths, vfioPciIDs PciIDs) ([]Device, error) {
 	devices := make(map[string]*Device)
 
 	if err := discoverDevices(paths.DriPath, paths.SysfsDriPath, devices); err != nil {
@@ -36,12 +38,19 @@ func Discover(paths Paths) ([]Device, error) {
 		}
 	}
 
-	result := make([]Device, 0, len(devices))
+	vfioDevices, err := discoverVfio(paths.SysfsVfioPath, paths.SysfsIommuPath, vfioPciIDs)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+
+	result := make([]Device, 0, len(devices)+len(vfioDevices))
 	for _, device := range devices {
 		result = append(result, *device)
 	}
 
-	return result, nil
+	return append(result, vfioDevices...), nil
 }
 
 func discoverDevices(devPath, sysfsPath string, devices map[string]*Device) error {

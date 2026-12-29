@@ -10,6 +10,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/jrzayev/kubenpu/pkg/config"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/amdgpu"
@@ -18,6 +19,8 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/i915"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/ivpu"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/qaic"
+	_ "github.com/jrzayev/kubenpu/pkg/hw/tpu"
+	_ "github.com/jrzayev/kubenpu/pkg/hw/vfio"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/xe"
 	"github.com/spf13/cobra"
 )
@@ -27,13 +30,37 @@ var discoveryPaths = discovery.Paths{
 	AccelPath:      "/dev/accel",
 	SysfsDriPath:   "/sys/class/drm",
 	SysfsAccelPath: "/sys/class/accel",
+	SysfsVfioPath:  "/sys/class/vfio",
+	SysfsIommuPath: "/sys/kernel/iommu_groups",
+}
+
+func discoverDevices() ([]discovery.Device, error) {
+	vfioPciIDs, err := discovery.ParsePciIDs(config.Load().VfioPciIDs)
+	if err != nil {
+		return nil, fmt.Errorf("KUBENPU_VFIO_PCI_IDS: %w", err)
+	}
+
+	return discovery.Discover(discoveryPaths, vfioPciIDs)
+}
+
+func formatNodes(nodes []discovery.Node) string {
+	if len(nodes) == 0 {
+		return "-"
+	}
+
+	numbers := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		numbers = append(numbers, fmt.Sprintf("%d:%d", node.Major, node.Minor))
+	}
+
+	return strings.Join(numbers, ",")
 }
 
 var devicesCmd = &cobra.Command{
 	Use:   "devices",
 	Short: "Discover connected devices",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		devices, err := discovery.Discover(discoveryPaths)
+		devices, err := discoverDevices()
 		if err != nil {
 			return err
 		}
@@ -46,11 +73,6 @@ var devicesCmd = &cobra.Command{
 		_, _ = fmt.Fprintln(w, "DRIVER\tPCI ID\tADDRESS\tNODES\tVENDOR\tNUMA")
 
 		for _, device := range devices {
-			nodes := make([]string, 0, len(device.Nodes))
-			for _, node := range device.Nodes {
-				nodes = append(nodes, fmt.Sprintf("%d:%d", node.Major, node.Minor))
-			}
-
 			vendorName := "-"
 			if vendor := hw.GetVendor(device); vendor != nil {
 				vendorName = vendor.Name()
@@ -67,7 +89,7 @@ var devicesCmd = &cobra.Command{
 				device.DriverName,
 				pciID,
 				device.PciAddress,
-				strings.Join(nodes, ","),
+				formatNodes(device.Nodes),
 				vendorName,
 				device.NumaNode,
 			)

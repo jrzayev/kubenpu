@@ -16,7 +16,7 @@ var rootCmd = &cobra.Command{
 	Long: `kubenpuctl inspects NPU and GPU accelerators that kubeNPU can see on 
 the local node.
 
-It reports which DRM and accel devices were found, which vendor implementation
+It reports which DRM, accel and VFIO devices were found, which vendor implementation
 matched each one, and which pods are using them. Device discovery reads sysfs
 only and needs no elevated privileges; live views attach eBPF programs and
 require CAP_BPF and CAP_PERFMON.`,

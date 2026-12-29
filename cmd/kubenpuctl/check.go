@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/lsm"
+	"github.com/jrzayev/kubenpu/pkg/vfio"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
@@ -41,6 +43,11 @@ type checkResult struct {
 	Detail string
 }
 
+type btfSource struct {
+	module string
+	spec   *btf.Spec
+}
+
 type deviceCheck struct {
 	Driver  string
 	Vendor  string
@@ -54,21 +61,27 @@ var checkCmd = &cobra.Command{
 	Use:   "check",
 	Short: "Check that this node can run kubeNPU and which devices it supports",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		devices, err := discovery.Discover(discoveryPaths)
+		devices, err := discoverDevices()
 		if err != nil {
 			return err
 		}
 
 		root := os.Geteuid() == 0
+		hasVfio := slices.ContainsFunc(devices, discovery.Device.IsVfio)
+		onlyVfio := hasVfio && !slices.ContainsFunc(devices, func(d discovery.Device) bool { return !d.IsVfio() })
 
 		results := []checkResult{
 			checkKernelRelease(),
 			checkCgroupV2(cgroupRoot),
 			checkBTF(btfPath),
-			checkDrmIoctl(),
+			optionalCheck(checkDrmIoctl(), onlyVfio),
 			checkBPFFeatures(root),
 			checkBPFLSM(lsm.ActiveFile),
 			checkPrivileges(root),
+		}
+
+		if hasVfio {
+			results = append(results, optionalCheck(checkVfioHooks(), !onlyVfio))
 		}
 
 		deviceChecks := checkDevices(devices, discoveryPaths)
@@ -208,6 +221,75 @@ func checkDrmIoctl() checkResult {
 	return r
 }
 
+func checkVfioHooks() checkResult {
+	r := checkResult{Name: "vfio hooks"}
+
+	hooks, err := vfio.Hooks()
+	if err != nil {
+		r.Status = statusFail
+		r.Detail = err.Error()
+		return r
+	}
+
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		r.Status = statusFail
+		r.Detail = "kernel BTF is not readable: " + err.Error()
+		return r
+	}
+
+	sources := []btfSource{{spec: spec}}
+	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(btfPath), "vfio*"))
+	for _, path := range paths {
+		module := filepath.Base(path)
+		if mod, merr := btf.LoadKernelModuleSpec(module); merr == nil {
+			sources = append(sources, btfSource{module: module, spec: mod})
+		}
+	}
+
+	return vfioHooksResult(hooks, sources)
+}
+
+func vfioHooksResult(hooks []string, sources []btfSource) checkResult {
+	r := checkResult{Name: "vfio hooks"}
+
+	var missing, modules []string
+	for _, hook := range hooks {
+		i := slices.IndexFunc(sources, func(source btfSource) bool {
+			var fn *btf.Func
+			return source.spec.TypeByName(hook, &fn) == nil
+		})
+
+		switch {
+		case i < 0:
+			missing = append(missing, hook)
+		case sources[i].module != "" && !slices.Contains(modules, sources[i].module):
+			modules = append(modules, sources[i].module)
+		}
+	}
+
+	if len(missing) > 0 {
+		r.Status = statusFail
+		r.Detail = strings.Join(missing, ", ") + " not found in kernel BTF, are the vfio modules loaded?"
+		return r
+	}
+
+	r.Status = statusOK
+	r.Detail = "VFIO functions found in vmlinux BTF"
+	if len(modules) > 0 {
+		r.Detail = "VFIO functions found in module BTF: " + strings.Join(modules, ", ")
+	}
+	return r
+}
+
+func optionalCheck(r checkResult, optional bool) checkResult {
+	if optional && r.Status == statusFail {
+		r.Status = statusWarn
+	}
+
+	return r
+}
+
 func checkBPFFeatures(root bool) checkResult {
 	r := checkResult{Name: "bpf features"}
 
@@ -274,21 +356,18 @@ func checkDevices(devices []discovery.Device, paths discovery.Paths) []deviceChe
 			Driver:  d.DriverName,
 			Vendor:  "-",
 			Address: d.PciAddress,
+			Nodes:   formatNodes(d.Nodes),
 			Numa:    d.NumaNode,
 			Status:  statusOK,
 		}
 
-		nodes := make([]string, 0, len(d.Nodes))
 		var problems []string
 
 		for _, n := range d.Nodes {
-			nodes = append(nodes, fmt.Sprintf("%d:%d", n.Major, n.Minor))
-
 			if want, ok := expectedMajor(n.Path, paths); ok && n.Major != want {
 				problems = append(problems, fmt.Sprintf("%s major %d, expected %d", n.Path, n.Major, want))
 			}
 		}
-		c.Nodes = strings.Join(nodes, ",")
 
 		vendor := hw.GetVendor(d)
 		if vendor != nil {

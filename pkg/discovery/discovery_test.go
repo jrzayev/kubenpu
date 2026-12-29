@@ -125,7 +125,7 @@ func TestDiscover(t *testing.T) {
 			SysfsAccelPath: filepath.Join(t.TempDir(), "sysfs-accel"),
 		}
 
-		devices, err := Discover(paths)
+		devices, err := Discover(paths, nil)
 
 		if err != nil {
 			t.Fatalf("Discover() error = %v, want nil", err)
@@ -148,7 +148,7 @@ func TestDiscover(t *testing.T) {
 			AccelPath:      filepath.Join(root, "missing-accel"),
 			SysfsDriPath:   filepath.Join(root, "sysfs-dri"),
 			SysfsAccelPath: filepath.Join(root, "missing-sysfs-accel"),
-		})
+		}, nil)
 
 		if err == nil {
 			t.Fatalf("Discover() error = nil, want error")
@@ -182,7 +182,7 @@ func TestDiscover(t *testing.T) {
 			AccelPath:      filepath.Join(root, "missing-accel"),
 			SysfsDriPath:   sysfsDriPath,
 			SysfsAccelPath: filepath.Join(root, "missing-sysfs-accel"),
-		})
+		}, nil)
 
 		if err != nil {
 			t.Fatalf("Discover() error = %v, want nil", err)

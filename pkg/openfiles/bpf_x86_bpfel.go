@@ -21,6 +21,7 @@ type bpfDeviceKey struct {
 
 type bpfOpenFile struct {
 	_        structs.HostLayout
+	File     uint64
 	CgroupId uint64
 	Tgid     uint32
 	Major    uint32
