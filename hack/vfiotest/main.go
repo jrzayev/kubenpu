@@ -70,6 +70,7 @@ type config struct {
 	updateVaddr bool
 	unmapAll    bool
 	cdev        bool
+	agent       string
 }
 
 func (c config) validate() error {
@@ -91,6 +92,10 @@ func (c config) validate() error {
 
 	if c.cdev && c.dmaMiB > 0 {
 		return errors.New("cdev does not support dma, set -dma 0")
+	}
+
+	if c.agent != "" && (c.cdev || c.interrupts == 0 || c.dmaMiB == 0) {
+		return errors.New("agent needs interrupts and dma and does not support cdev")
 	}
 
 	return nil
@@ -138,9 +143,11 @@ type bindIommufd struct {
 
 type session struct {
 	container int
+	group     int
 	device    int
 	eventfd   int
 	bar       []byte
+	memory    []byte
 	received  uint64
 }
 
@@ -189,8 +196,7 @@ func (s *session) openGroup(address string) error {
 		return err
 	}
 
-	group, err := openFile(filepath.Join("/dev/vfio", filepath.Base(link)))
-	if err != nil {
+	if s.group, err = openFile(filepath.Join("/dev/vfio", filepath.Base(link))); err != nil {
 		return err
 	}
 
@@ -199,7 +205,7 @@ func (s *session) openGroup(address string) error {
 		return err
 	}
 
-	if _, err = ioctl("VFIO_GROUP_SET_CONTAINER", group, vfioGroupSetContainer, unsafe.Pointer(&container)); err != nil {
+	if _, err = ioctl("VFIO_GROUP_SET_CONTAINER", s.group, vfioGroupSetContainer, unsafe.Pointer(&container)); err != nil {
 		return err
 	}
 
@@ -212,7 +218,7 @@ func (s *session) openGroup(address string) error {
 		return err
 	}
 
-	s.device, err = ioctl("VFIO_GROUP_GET_DEVICE_FD", group, vfioGroupGetDeviceFD, unsafe.Pointer(name))
+	s.device, err = ioctl("VFIO_GROUP_GET_DEVICE_FD", s.group, vfioGroupGetDeviceFD, unsafe.Pointer(name))
 	return err
 }
 
@@ -255,23 +261,30 @@ func (s *session) unmapDMA(flags uint32, iova, size uint64) (uint64, error) {
 	return arg.size, err
 }
 
+func (s *session) mapExtraDMA() error {
+	size := uint64(len(s.memory)) - extraDMA
+	vaddr := uint64(uintptr(unsafe.Pointer(&s.memory[size])))
+	return s.mapDMA(dmaRead|dmaWrite, vaddr, dmaIova+size, extraDMA)
+}
+
 func (s *session) setupDMA(size uint64, updateVaddr bool) error {
 	length := size + extraDMA
 	if length > math.MaxInt32 {
 		return fmt.Errorf("DMA memory of %d bytes is too large", length)
 	}
 
-	memory, err := unix.Mmap(-1, 0, int(length), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	var err error
+	s.memory, err = unix.Mmap(-1, 0, int(length), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 	if err != nil {
 		return fmt.Errorf("allocate DMA memory: %w", err)
 	}
-	vaddr := uint64(uintptr(unsafe.Pointer(&memory[0])))
+	vaddr := uint64(uintptr(unsafe.Pointer(&s.memory[0])))
 
 	if err = s.mapDMA(dmaRead|dmaWrite, vaddr, dmaIova, size); err != nil {
 		return err
 	}
 
-	if err = s.mapDMA(dmaRead|dmaWrite, vaddr+size, dmaIova+size, extraDMA); err != nil {
+	if err = s.mapExtraDMA(); err != nil {
 		return err
 	}
 
@@ -347,11 +360,22 @@ func (s *session) setupInterrupts() error {
 		return fmt.Errorf("map BAR0: %w", err)
 	}
 
-	if s.eventfd, err = unix.Eventfd(0, unix.EFD_CLOEXEC); err != nil {
+	return s.setNewEventfd()
+}
+
+func (s *session) setNewEventfd() error {
+	eventfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	if err != nil {
 		return fmt.Errorf("create eventfd: %w", err)
 	}
 
-	return s.enableInterrupts()
+	old := s.eventfd
+	s.eventfd = eventfd
+	if err = s.enableInterrupts(); err != nil || old == 0 {
+		return err
+	}
+
+	return unix.Close(old)
 }
 
 func (s *session) enableInterrupts() error {
@@ -409,19 +433,7 @@ func (s *session) raise(count int) error {
 	return nil
 }
 
-func hold(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
-
-func run(ctx context.Context, cfg config) error {
-	s := &session{}
-
+func (s *session) setup(cfg config) error {
 	open := s.openGroup
 	if cfg.cdev {
 		open = s.openCdev
@@ -437,10 +449,48 @@ func run(ctx context.Context, cfg config) error {
 	}
 
 	if cfg.interrupts > 0 {
-		if err := s.setupInterrupts(); err != nil {
-			return err
-		}
+		return s.setupInterrupts()
+	}
 
+	return nil
+}
+
+func (s *session) close() error {
+	var errs []error
+
+	for _, memory := range [][]byte{s.bar, s.memory} {
+		if memory != nil {
+			errs = append(errs, unix.Munmap(memory))
+		}
+	}
+
+	for _, fd := range []int{s.eventfd, s.device, s.group, s.container} {
+		if fd > 0 {
+			errs = append(errs, unix.Close(fd))
+		}
+	}
+
+	*s = session{}
+	return errors.Join(errs...)
+}
+
+func hold(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func run(ctx context.Context, cfg config) error {
+	s := &session{}
+	if err := s.setup(cfg); err != nil {
+		return err
+	}
+
+	if cfg.interrupts > 0 {
 		if err := s.raise(cfg.interrupts / 2); err != nil {
 			return err
 		}
@@ -483,6 +533,7 @@ func main() {
 	flag.BoolVar(&cfg.updateVaddr, "update-vaddr", false, "update the vaddr of the mapping, it must not change the mapped size")
 	flag.BoolVar(&cfg.unmapAll, "unmap-all", false, "unmap all DMA memory after the hold and hold again")
 	flag.BoolVar(&cfg.cdev, "cdev", false, "open the VFIO character device of the PCI device with iommufd")
+	flag.StringVar(&cfg.agent, "agent", "", "path of the agent binary, start it after the setup and check its metrics")
 	flag.Parse()
 
 	if err := cfg.validate(); err != nil {
@@ -493,7 +544,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, cfg); err != nil {
+	work := run
+	if cfg.agent != "" {
+		work = checkAgent
+	}
+	if err := work(ctx, cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}

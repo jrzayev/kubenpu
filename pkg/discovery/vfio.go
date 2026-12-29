@@ -140,6 +140,38 @@ func vfioDeviceNodes(sysfsPath string) []Node {
 	return nodes
 }
 
+func ReadIommuGroup(deviceSysfsPath string) (string, error) {
+	group, err := os.Readlink(filepath.Join(deviceSysfsPath, "iommu_group"))
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Base(group), nil
+}
+
+func ReadMsiIrqs(deviceSysfsPath string) ([]uint32, error) {
+	path := filepath.Join(deviceSysfsPath, "msi_irqs")
+
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	irqs := make([]uint32, 0, len(entries))
+	for _, entry := range entries {
+		irq, err := strconv.ParseUint(entry.Name(), 10, 32)
+		if err != nil || irq == 0 {
+			return nil, fmt.Errorf("invalid interrupt number %q in %s", entry.Name(), path)
+		}
+		irqs = append(irqs, uint32(irq))
+	}
+
+	return irqs, nil
+}
+
 func readNode(sysfsPath, devPath string) (Node, error) {
 	path := filepath.Join(sysfsPath, "dev")
 

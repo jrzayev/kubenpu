@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/jrzayev/kubenpu/pkg/hw"
@@ -106,6 +107,15 @@ func startVfio(vfioDevices []statsDevice, devices map[deviceNode]deviceMeta, col
 		log.Printf("vfio: devices open at start not available: %v", err)
 	}
 
+	files, err := tracer.OpenFiles()
+	if err != nil {
+		log.Printf("vfio: %v", err)
+	}
+	for tgid, addresses := range seededDevices(files, devices) {
+		log.Printf("vfio: process %d opened %s before the agent started, its DMA size is unknown until it opens the device again",
+			tgid, strings.Join(addresses, ", "))
+	}
+
 	ctx, stop := context.WithCancel(context.Background())
 	m := &vfioMonitor{tracer: tracer, stop: stop, done: make(chan struct{})}
 	reader := newVfioReader(tracer, vfioDevices, devices, collector, containerInfo)
@@ -116,6 +126,20 @@ func startVfio(vfioDevices []statsDevice, devices map[deviceNode]deviceMeta, col
 	}()
 
 	return m, nil
+}
+
+func seededDevices(files []vfio.OpenFile, devices map[deviceNode]deviceMeta) map[uint32][]string {
+	seeded := make(map[uint32][]string)
+
+	for _, file := range files {
+		device, ok := devices[deviceNode{major: file.Major, minor: file.Minor}]
+		if !ok || !file.Seeded {
+			continue
+		}
+		seeded[file.Process.TGID] = append(seeded[file.Process.TGID], device.pciAddress)
+	}
+
+	return seeded
 }
 
 func (m *vfioMonitor) Close() error {
@@ -191,15 +215,16 @@ func (r *vfioReader) readOpenFiles(files []vfio.OpenFile, now time.Time) {
 }
 
 func (r *vfioReader) readMappings(mappings []vfio.Mapping, files []vfio.OpenFile, now time.Time) {
-	holders := make(map[uint32]struct{}, len(files))
+	holders := make(map[uint32]bool, len(files))
 	for _, file := range files {
-		holders[file.Process.TGID] = struct{}{}
+		holders[file.Process.TGID] = holders[file.Process.TGID] || file.Seeded
 	}
 
 	mapped := make(map[metrics.DMATarget]uint64)
 
 	for _, mapping := range mappings {
-		if _, ok := holders[mapping.Process.TGID]; !ok {
+		seeded, ok := holders[mapping.Process.TGID]
+		if !ok || seeded || mapping.Seeded {
 			continue
 		}
 

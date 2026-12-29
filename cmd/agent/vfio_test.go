@@ -167,6 +167,15 @@ func interruptsOf(process vfio.Process, eventfd, count uint64) vfio.Interrupts {
 	}
 }
 
+func interruptNumberOf(process vfio.Process, irq uint32, count uint64) vfio.Interrupts {
+	return vfio.Interrupts{
+		ID:         vfio.InterruptID{Irq: irq},
+		Process:    process,
+		PciAddress: tpuAddress,
+		Count:      count,
+	}
+}
+
 func droppedBy(got map[string]float64, reason string) float64 {
 	return got["kubenpu_events_dropped_total{reason="+reason+"}"]
 }
@@ -373,6 +382,92 @@ func TestVfioReaderTwoProcessesInOnePod(t *testing.T) {
 	rt.source.files = nil
 	rt.source.mappings = nil
 	rt.want(rt.read(time.Second), counters)
+}
+
+func TestVfioReaderInterruptNumbers(t *testing.T) {
+	rt := newVfioReaderTest(t)
+	process := rt.addProcess(1, "pod")
+	rt.source.interrupts = []vfio.Interrupts{interruptNumberOf(process, 50, 0), interruptNumberOf(process, 51, 10)}
+	name := "kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu")
+
+	rt.want(rt.read(0), map[string]float64{name: 10})
+
+	rt.source.interrupts[0].Count = 5
+	rt.want(rt.read(time.Second), map[string]float64{name: 15})
+
+	rt.source.interrupts = append(rt.source.interrupts, interruptsOf(process, 1, 7))
+	rt.want(rt.read(time.Second), map[string]float64{name: 22})
+
+	rt.source.interrupts[0].Count = 6
+	rt.source.interrupts[0].Final = true
+	rt.source.interrupts[1].Final = true
+	rt.source.interrupts[2].Count = 9
+	delete(rt.containers.infos, process)
+	rt.want(rt.read(time.Second), map[string]float64{name: 25})
+
+	rt.source.interrupts[2].Count = 10
+	rt.want(rt.read(vfioRetention), map[string]float64{name: 26})
+	if len(rt.source.interrupts) != 1 || rt.source.interrupts[0].ID.Irq != 0 {
+		t.Errorf("kernel entries = %+v, want only the eventfd", rt.source.interrupts)
+	}
+	rt.want(rt.read(vfioRetention), map[string]float64{name: 26})
+}
+
+func TestVfioReaderSeededDMA(t *testing.T) {
+	rt := newVfioReaderTest(t)
+	seeded, opened := rt.addProcess(1, "seeded"), rt.addProcess(2, "opened")
+	tpu := hw.GetVendorID("tpu")
+
+	rt.source.files = []vfio.OpenFile{
+		{Process: seeded, Major: vfioMajor, Seeded: true},
+		{Process: seeded, Major: vfioMajor, Minor: 1},
+		{Process: opened, Major: vfioMajor},
+	}
+	rt.source.mappings = []vfio.Mapping{
+		{Process: seeded, VendorID: tpu, Bytes: 100, Seeded: true},
+		{Process: seeded, VendorID: tpu, Bytes: 10},
+		{Process: opened, VendorID: tpu, Bytes: 4096},
+	}
+
+	open := "kubenpu_device_open"
+	dma := "kubenpu_dma_mapped_bytes"
+	rt.want(rt.read(0), map[string]float64{
+		open + deviceLabels("seeded", tpuAddress, "tpu"):   1,
+		open + deviceLabels("seeded", vfioAddress, "vfio"): 1,
+		open + deviceLabels("opened", tpuAddress, "tpu"):   1,
+		dma + dmaLabels("opened", "tpu"):                   4096,
+	})
+
+	rt.source.files = rt.source.files[1:]
+	rt.want(rt.read(time.Second), map[string]float64{
+		open + deviceLabels("seeded", vfioAddress, "vfio"): 1,
+		open + deviceLabels("opened", tpuAddress, "tpu"):   1,
+		dma + dmaLabels("seeded", "tpu"):                   10,
+		dma + dmaLabels("opened", "tpu"):                   4096,
+	})
+}
+
+func TestSeededDevices(t *testing.T) {
+	devices := map[deviceNode]deviceMeta{
+		{major: vfioMajor}:           {pciAddress: tpuAddress},
+		{major: vfioMajor, minor: 1}: {pciAddress: vfioAddress},
+	}
+	files := []vfio.OpenFile{
+		{Process: vfio.Process{TGID: 1}, Major: vfioMajor, Seeded: true},
+		{Process: vfio.Process{TGID: 1}, Major: vfioMajor, Minor: 1, Seeded: true},
+		{Process: vfio.Process{TGID: 2}, Major: vfioMajor},
+		{Process: vfio.Process{TGID: 3}, Major: vfioMajor, Minor: 1, Seeded: true},
+		{Process: vfio.Process{TGID: 4}, Major: vfioMajor, Minor: 2, Seeded: true},
+	}
+
+	got := seededDevices(files, devices)
+	want := map[uint32][]string{1: {tpuAddress, vfioAddress}, 3: {vfioAddress}}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("seededDevices() = %v, want %v", got, want)
+	}
+	if got = seededDevices(nil, devices); len(got) != 0 {
+		t.Errorf("seededDevices(nil) = %v, want none", got)
+	}
 }
 
 func TestVfioReaderErrors(t *testing.T) {

@@ -52,6 +52,8 @@ type bpfVfioMapping struct {
 	MappedBytes uint64
 	Tgid        uint32
 	VendorId    uint32
+	Seeded      uint32
+	Pad         uint32
 }
 
 type bpfVfioPciAddress struct {
@@ -69,6 +71,7 @@ const (
 	bpfMapVfioGenerations             = "vfio_generations"
 	bpfMapVfioGroups                  = "vfio_groups"
 	bpfMapVfioInterrupts              = "vfio_interrupts"
+	bpfMapVfioIrqs                    = "vfio_irqs"
 	bpfMapVfioMappings                = "vfio_mappings"
 	bpfProgKubenpuEventfdCtxFdgetExit = "kubenpu_eventfd_ctx_fdget_exit"
 	bpfProgKubenpuVfioGroupOpenExit   = "kubenpu_vfio_group_open_exit"
@@ -142,6 +145,7 @@ type bpfMapSpecs struct {
 	VfioGenerations *ebpf.MapSpec `ebpf:"vfio_generations"`
 	VfioGroups      *ebpf.MapSpec `ebpf:"vfio_groups"`
 	VfioInterrupts  *ebpf.MapSpec `ebpf:"vfio_interrupts"`
+	VfioIrqs        *ebpf.MapSpec `ebpf:"vfio_irqs"`
 	VfioMappings    *ebpf.MapSpec `ebpf:"vfio_mappings"`
 }
 
@@ -177,6 +181,7 @@ type bpfMaps struct {
 	VfioGenerations *ebpf.Map `ebpf:"vfio_generations"`
 	VfioGroups      *ebpf.Map `ebpf:"vfio_groups"`
 	VfioInterrupts  *ebpf.Map `ebpf:"vfio_interrupts"`
+	VfioIrqs        *ebpf.Map `ebpf:"vfio_irqs"`
 	VfioMappings    *ebpf.Map `ebpf:"vfio_mappings"`
 }
 
@@ -188,6 +193,7 @@ func (m *bpfMaps) Close() error {
 		m.VfioGenerations,
 		m.VfioGroups,
 		m.VfioInterrupts,
+		m.VfioIrqs,
 		m.VfioMappings,
 	)
 }

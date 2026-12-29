@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -22,17 +23,20 @@ type OpenFile struct {
 	Process Process
 	Major   uint32
 	Minor   uint32
+	Seeded  bool
 }
 
 type Mapping struct {
 	Process  Process
 	VendorID uint32
 	Bytes    uint64
+	Seeded   bool
 }
 
 type InterruptID struct {
 	Eventfd      uint64
 	RegisteredNs uint64
+	Irq          uint32
 }
 
 type Interrupts struct {
@@ -46,10 +50,16 @@ type Interrupts struct {
 	raw bpfVfioInterruptCount
 }
 
+type groupInfo struct {
+	number   string
+	vendorID uint32
+}
+
 type Tracer struct {
-	objs   bpfObjects
-	links  []link.Link
-	groups map[openfiles.Device]uint32
+	objs    bpfObjects
+	links   []link.Link
+	groups  map[openfiles.Device]groupInfo
+	devices []discovery.Device
 
 	closeOnce sync.Once
 }
@@ -70,7 +80,7 @@ func Hooks() ([]string, error) {
 }
 
 func New(debug bool) (*Tracer, error) {
-	t := &Tracer{groups: make(map[openfiles.Device]uint32)}
+	t := &Tracer{groups: make(map[openfiles.Device]groupInfo)}
 
 	err := loadBpfObjects(&t.objs, collectionOptions(debug))
 	if errors.Is(err, ebpf.ErrNotSupported) {
@@ -105,6 +115,7 @@ func (t *Tracer) AddDevice(device discovery.Device, vendorID uint32) error {
 	if err = t.objs.VfioGenerations.Put(&address, uint64(0)); err != nil {
 		return fmt.Errorf("failed to add vfio device %s: %w", device.PciAddress, err)
 	}
+	t.devices = append(t.devices, device)
 
 	for _, node := range device.Nodes {
 		if !node.IsVfioGroup() {
@@ -115,7 +126,10 @@ func (t *Tracer) AddDevice(device discovery.Device, vendorID uint32) error {
 		if err = t.objs.VfioGroups.Put(&key, vendorID); err != nil {
 			return fmt.Errorf("failed to add vfio group %s: %w", node.Path, err)
 		}
-		t.groups[openfiles.Device{Major: node.Major, Minor: node.Minor}] = vendorID
+		t.groups[openfiles.Device{Major: node.Major, Minor: node.Minor}] = groupInfo{
+			number:   filepath.Base(node.Path),
+			vendorID: vendorID,
+		}
 	}
 
 	return nil
@@ -165,16 +179,17 @@ func (t *Tracer) Seed(snapshot func(groups []openfiles.Device) ([]openfiles.Hold
 	if len(seeded) == 0 {
 		return addErr
 	}
+	irqs, irqErr := t.addIrqs(seeded)
 
 	holders, err = snapshot(groups)
-	return errors.Join(addErr, err, t.deleteSeeded(closedFiles(seeded, holders)))
+	return errors.Join(addErr, irqErr, err, t.deleteSeeded(closedFiles(seeded, holders)), t.deleteClosedIrqs(irqs))
 }
 
-func (t *Tracer) addOpenFiles(holders []openfiles.Holder) ([]uint64, error) {
-	var seeded []uint64
+func (t *Tracer) addOpenFiles(holders []openfiles.Holder) ([]openfiles.Holder, error) {
+	var seeded []openfiles.Holder
 
 	for _, holder := range holders {
-		vendorID, ok := t.groups[openfiles.Device{Major: holder.Major, Minor: holder.Minor}]
+		group, ok := t.groups[openfiles.Device{Major: holder.Major, Minor: holder.Minor}]
 		if !ok {
 			continue
 		}
@@ -184,7 +199,7 @@ func (t *Tracer) addOpenFiles(holders []openfiles.Holder) ([]uint64, error) {
 			Tgid:     holder.TGID,
 			Major:    holder.Major,
 			Minor:    holder.Minor,
-			VendorId: vendorID,
+			VendorId: group.vendorID,
 			Seeded:   1,
 		}
 
@@ -195,40 +210,123 @@ func (t *Tracer) addOpenFiles(holders []openfiles.Holder) ([]uint64, error) {
 		if err != nil {
 			return seeded, fmt.Errorf("failed to add open vfio group %d:%d: %w", holder.Major, holder.Minor, err)
 		}
-		seeded = append(seeded, holder.File)
+		seeded = append(seeded, holder)
 	}
 
 	return seeded, nil
 }
 
-func closedFiles(seeded []uint64, holders []openfiles.Holder) []uint64 {
+func (t *Tracer) addIrqs(seeded []openfiles.Holder) (map[uint64][]uint32, error) {
+	irqs := make(map[uint64][]uint32, len(seeded))
+	var errs []error
+
+	for _, device := range t.devices {
+		number, err := discovery.ReadIommuGroup(device.SysfsPath)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to read IOMMU group of %s: %w", device.PciAddress, err))
+			continue
+		}
+
+		for _, holder := range seeded {
+			if t.groups[openfiles.Device{Major: holder.Major, Minor: holder.Minor}].number != number {
+				continue
+			}
+
+			added, err := t.addDeviceIrqs(device, holder)
+			irqs[holder.File] = append(irqs[holder.File], added...)
+			errs = append(errs, err)
+		}
+	}
+
+	return irqs, errors.Join(errs...)
+}
+
+func (t *Tracer) addDeviceIrqs(device discovery.Device, holder openfiles.Holder) ([]uint32, error) {
+	address, err := encodeAddress(device.PciAddress)
+	if err != nil {
+		return nil, err
+	}
+
+	irqs, err := discovery.ReadMsiIrqs(device.SysfsPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read interrupts of %s: %w", device.PciAddress, err)
+	}
+
+	added := make([]uint32, 0, len(irqs))
+	for _, irq := range irqs {
+		count := bpfVfioInterruptCount{CgroupId: holder.CgroupID, Tgid: holder.TGID, Address: address}
+		if err = t.objs.VfioIrqs.Put(&irq, &count); err != nil {
+			return added, fmt.Errorf("failed to add interrupt %d of %s: %w", irq, device.PciAddress, err)
+		}
+		added = append(added, irq)
+	}
+
+	return added, nil
+}
+
+func closedFiles(seeded, holders []openfiles.Holder) []openfiles.Holder {
 	open := make(map[uint64]struct{}, len(holders))
 	for _, holder := range holders {
 		open[holder.File] = struct{}{}
 	}
 
-	return slices.DeleteFunc(slices.Clone(seeded), func(file uint64) bool {
-		_, ok := open[file]
+	return slices.DeleteFunc(slices.Clone(seeded), func(holder openfiles.Holder) bool {
+		_, ok := open[holder.File]
 		return ok
 	})
 }
 
-func (t *Tracer) deleteSeeded(files []uint64) error {
+func (t *Tracer) deleteSeeded(closed []openfiles.Holder) error {
 	var errs []error
 
-	for _, file := range files {
+	for _, holder := range closed {
 		var current bpfVfioFile
 
-		err := t.objs.VfioFiles.Lookup(&file, &current)
+		err := t.objs.VfioFiles.Lookup(&holder.File, &current)
 		if err == nil && current.Seeded != 0 {
-			err = t.objs.VfioFiles.Delete(&file)
+			err = t.objs.VfioFiles.Delete(&holder.File)
 		}
 		if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-			errs = append(errs, fmt.Errorf("failed to delete closed vfio group %d:%d: %w", current.Major, current.Minor, err))
+			errs = append(errs, fmt.Errorf("failed to delete closed vfio group %d:%d: %w", holder.Major, holder.Minor, err))
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+func (t *Tracer) deleteClosedIrqs(irqs map[uint64][]uint32) error {
+	var errs []error
+
+	for file, numbers := range irqs {
+		var current bpfVfioFile
+
+		err := t.objs.VfioFiles.Lookup(&file, &current)
+		if err == nil && current.Seeded != 0 {
+			continue
+		}
+		if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			errs = append(errs, fmt.Errorf("failed to read open vfio group: %w", err))
+		}
+
+		for _, irq := range numbers {
+			_, err = t.deleteIrq(irq)
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func (t *Tracer) deleteIrq(irq uint32) (bool, error) {
+	err := t.objs.VfioIrqs.Delete(&irq)
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to delete vfio interrupt %d: %w", irq, err)
+	}
+
+	return true, nil
 }
 
 func (t *Tracer) OpenFiles() ([]OpenFile, error) {
@@ -242,6 +340,7 @@ func (t *Tracer) OpenFiles() ([]OpenFile, error) {
 			Process: Process{CgroupID: raw.CgroupId, TGID: raw.Tgid},
 			Major:   raw.Major,
 			Minor:   raw.Minor,
+			Seeded:  raw.Seeded != 0,
 		})
 	}
 
@@ -262,6 +361,7 @@ func (t *Tracer) Mappings() ([]Mapping, error) {
 		mapping := Mapping{
 			Process:  Process{CgroupID: raw.CgroupId, TGID: raw.Tgid},
 			VendorID: raw.VendorId,
+			Seeded:   raw.Seeded != 0,
 		}
 		if raw.MappedBytes <= math.MaxInt64 {
 			mapping.Bytes = raw.MappedBytes
@@ -291,28 +391,49 @@ func (t *Tracer) Interrupts() ([]Interrupts, error) {
 
 	var interrupts []Interrupts
 	var key bpfVfioInterruptKey
+	var irq uint32
 	var raw bpfVfioInterruptCount
 
 	iter = t.objs.VfioInterrupts.Iterate()
 	for iter.Next(&key, &raw) {
-		interrupts = append(interrupts, Interrupts{
-			ID:         InterruptID{Eventfd: key.Eventfd, RegisteredNs: raw.RegisteredNs},
-			Process:    Process{CgroupID: raw.CgroupId, TGID: raw.Tgid},
-			PciAddress: decodeAddress(raw.Address),
-			Count:      raw.Count,
-			Final:      key.RetiredNs != 0 || raw.Generation < generations[raw.Address],
-			key:        key,
-			raw:        raw,
-		})
+		entry := newInterrupts(raw, generations)
+		entry.ID = InterruptID{Eventfd: key.Eventfd, RegisteredNs: raw.RegisteredNs}
+		entry.Final = entry.Final || key.RetiredNs != 0
+		entry.key = key
+		interrupts = append(interrupts, entry)
 	}
 	if err := iter.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read vfio interrupts: %w", err)
 	}
 
+	iter = t.objs.VfioIrqs.Iterate()
+	for iter.Next(&irq, &raw) {
+		entry := newInterrupts(raw, generations)
+		entry.ID = InterruptID{Irq: irq}
+		interrupts = append(interrupts, entry)
+	}
+	if err := iter.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read vfio interrupts by number: %w", err)
+	}
+
 	return interrupts, nil
 }
 
+func newInterrupts(raw bpfVfioInterruptCount, generations map[bpfVfioPciAddress]uint64) Interrupts {
+	return Interrupts{
+		Process:    Process{CgroupID: raw.CgroupId, TGID: raw.Tgid},
+		PciAddress: decodeAddress(raw.Address),
+		Count:      raw.Count,
+		Final:      raw.Generation < generations[raw.Address],
+		raw:        raw,
+	}
+}
+
 func (t *Tracer) DeleteInterrupts(i Interrupts) (bool, error) {
+	if i.ID.Irq != 0 {
+		return t.deleteIrq(i.ID.Irq)
+	}
+
 	var last bpfVfioInterruptCount
 
 	err := t.objs.VfioInterrupts.LookupAndDelete(&i.key, &last)

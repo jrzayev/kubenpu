@@ -238,6 +238,65 @@ func TestIsVfioGroup(t *testing.T) {
 	}
 }
 
+func TestReadIommuGroup(t *testing.T) {
+	path := t.TempDir()
+	if _, err := ReadIommuGroup(path); err == nil {
+		t.Error("ReadIommuGroup() without a link error = nil, want error")
+	}
+
+	if err := os.Symlink("../../../kernel/iommu_groups/12", filepath.Join(path, "iommu_group")); err != nil {
+		t.Fatalf("Symlink() error = %v", err)
+	}
+	if got, err := ReadIommuGroup(path); err != nil || got != "12" {
+		t.Errorf("ReadIommuGroup() = %q, %v, want 12, nil", got, err)
+	}
+}
+
+func TestReadMsiIrqs(t *testing.T) {
+	tree := newVfioTree(t)
+
+	tests := []struct {
+		name    string
+		files   []string
+		want    []uint32
+		wantErr bool
+	}{
+		{name: "missing directory"},
+		{name: "several interrupts", files: []string{"msi_irqs/130", "msi_irqs/24", "msi_irqs/131"}, want: []uint32{24, 130, 131}},
+		{name: "not a number", files: []string{"msi_irqs/24", "msi_irqs/power"}, wantErr: true},
+		{name: "zero", files: []string{"msi_irqs/0"}, wantErr: true},
+		{name: "too large", files: []string{"msi_irqs/4294967296"}, wantErr: true},
+		{name: "not a directory", files: []string{"msi_irqs"}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := t.TempDir()
+			for _, file := range tt.files {
+				tree.write(filepath.Join(path, file), "msi\n")
+			}
+
+			got, err := ReadMsiIrqs(path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ReadMsiIrqs() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("ReadMsiIrqs() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	path := t.TempDir()
+	if err := os.Mkdir(filepath.Join(path, "msi_irqs"), 0o755); err != nil {
+		t.Fatalf("Mkdir() error = %v", err)
+	}
+	if got, err := ReadMsiIrqs(path); err != nil || len(got) != 0 {
+		t.Errorf("ReadMsiIrqs() of an empty directory = %v, %v, want none, nil", got, err)
+	}
+}
+
 func TestParsePciIDs(t *testing.T) {
 	ids, err := ParsePciIDs([]string{"8086:5917", "10DE:20b0"})
 	if err != nil {

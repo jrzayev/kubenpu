@@ -38,6 +38,8 @@ struct vfio_mapping {
   __u64  mapped_bytes;
   __u32  tgid;
   __u32  vendor_id;
+  __u32  seeded;
+  __u32  _pad;
 };
 
 struct vfio_pci_address {
@@ -115,6 +117,13 @@ struct {
 } vfio_interrupts SEC(".maps");
 
 struct {
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, MAX_ENTRIES_VFIO_INTERRUPTS);
+  __type(key, __u32);
+  __type(value, struct vfio_interrupt_count);
+} vfio_irqs SEC(".maps");
+
+struct {
   __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
   __uint(map_flags, BPF_F_NO_PREALLOC);
   __type(key, int);
@@ -146,13 +155,14 @@ static __always_inline bool same_address(const struct vfio_pci_address *a, const
   return true;
 }
 
-static long find_vendor(struct bpf_map *map, const __u64 *key, struct vfio_file *file, struct vfio_mapping *mapping) {
+static long find_holder(struct bpf_map *map, const __u64 *key, struct vfio_file *file, struct vfio_mapping *mapping) {
   if (file->tgid != mapping->tgid) {
     return 0;
   }
 
   mapping->vendor_id = file->vendor_id;
-  return 1;
+  mapping->seeded = file->seeded;
+  return file->seeded ? 1 : 0;
 }
 
 static __always_inline struct vfio_mapping *get_mapping(__u64 iommu) {
@@ -163,7 +173,7 @@ static __always_inline struct vfio_mapping *get_mapping(__u64 iommu) {
 
   struct vfio_mapping new = {};
   new.tgid = bpf_get_current_pid_tgid() >> 32;
-  bpf_for_each_map_elem(&vfio_files, find_vendor, &new, 0);
+  bpf_for_each_map_elem(&vfio_files, find_holder, &new, 0);
   if (!new.vendor_id) {
     return NULL;
   }
@@ -368,11 +378,28 @@ int BPF_PROG(kubenpu_eventfd_ctx_fdget_exit, int fd, struct eventfd_ctx *eventfd
   return 0;
 }
 
+static __always_inline struct vfio_interrupt_count *active_interrupts(struct vfio_interrupt_count *interrupts) {
+  if (!interrupts) {
+    return NULL;
+  }
+
+  __u64 *generation = bpf_map_lookup_elem(&vfio_generations, &interrupts->address);
+  if (!generation || *generation != interrupts->generation) {
+    return NULL;
+  }
+
+  return interrupts;
+}
+
 SEC("fentry/vfio_msihandler")
 int BPF_PROG(kubenpu_vfio_msihandler, int irq, void *arg) {
   struct vfio_interrupt_key key = {.eventfd = (__u64)arg};
+  __u32 number = irq;
 
-  struct vfio_interrupt_count *interrupts = bpf_map_lookup_elem(&vfio_interrupts, &key);
+  struct vfio_interrupt_count *interrupts = active_interrupts(bpf_map_lookup_elem(&vfio_interrupts, &key));
+  if (!interrupts) {
+    interrupts = active_interrupts(bpf_map_lookup_elem(&vfio_irqs, &number));
+  }
   if (interrupts) {
     __sync_fetch_and_add(&interrupts->count, 1);
   }
