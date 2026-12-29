@@ -160,7 +160,7 @@ func functionsSpec(t *testing.T, names ...string) *btf.Spec {
 }
 
 func TestVfioHooksResult(t *testing.T) {
-	hooks := []string{"eventfd_ctx_fdget", "vfio_msihandler", "vfio_pci_set_irqs_ioctl"}
+	hooks := []string{"request_threaded_irq", "vfio_msihandler", "vfio_pci_set_irqs_ioctl"}
 	vmlinux := btfSource{spec: functionsSpec(t, hooks[0])}
 	module := btfSource{module: "vfio_pci_core", spec: functionsSpec(t, hooks[1:]...)}
 	builtin := btfSource{spec: functionsSpec(t, hooks...)}

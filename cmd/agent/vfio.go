@@ -264,7 +264,7 @@ func (r *vfioReader) readInterrupts(interrupts []vfio.Interrupts, now time.Time)
 				Container: process.container,
 				Device:    entry.PciAddress,
 				Vendor:    r.vendors[entry.PciAddress],
-			}, count.last-count.reported)
+			}, entry.Vector, count.last-count.reported)
 			count.reported = count.last
 		}
 

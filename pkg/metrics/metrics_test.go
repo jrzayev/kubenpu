@@ -367,19 +367,34 @@ func TestDeviceStats(t *testing.T) {
 }
 
 func TestVfioMetrics(t *testing.T) {
-	const labels = "{container=app,device=0000:00:02.0,namespace=default,pod=pod-a,vendor=i915}"
+	const (
+		labels     = "{container=app,device=0000:00:02.0,namespace=default,pod=pod-a,vendor=i915}"
+		interrupts = "kubenpu_interrupts_total{container=app,device=0000:00:02.0,namespace=default,pod=pod-a,vector="
+	)
+
+	assertInterrupts := func(got map[string]float64) {
+		t.Helper()
+
+		assertMetric(t, got, interrupts+"1,vendor=i915}", 7)
+		assertMetric(t, got, interrupts+"37,vendor=i915}", 2)
+		assertMetric(t, got, interrupts+"unknown,vendor=i915}", 5)
+		assertNoMetric(t, got, interrupts+"2,")
+	}
 
 	c := NewCollector()
 	target := testTarget("pod-a")
 	c.SetOpenDevices(map[Target]uint64{target: 2})
 	c.SetDMAMapped(map[DMATarget]uint64{{Container: target.Container, Vendor: "tpu"}: 4096})
-	c.RecordInterrupts(target, 3)
-	c.RecordInterrupts(target, 4)
+	c.RecordInterrupts(target, "1", 3)
+	c.RecordInterrupts(target, "37", 2)
+	c.RecordInterrupts(target, "1", 4)
+	c.RecordInterrupts(target, "unknown", 5)
+	c.RecordInterrupts(target, "2", 0)
 
 	got := gather(t, c)
 	assertMetric(t, got, "kubenpu_device_open"+labels, 2)
 	assertMetric(t, got, "kubenpu_dma_mapped_bytes{container=app,namespace=default,pod=pod-a,vendor=tpu}", 4096)
-	assertMetric(t, got, "kubenpu_interrupts_total"+labels, 7)
+	assertInterrupts(got)
 
 	c.SetOpenDevices(nil)
 	c.SetDMAMapped(nil)
@@ -387,7 +402,7 @@ func TestVfioMetrics(t *testing.T) {
 	got = gather(t, c)
 	assertNoMetric(t, got, "kubenpu_device_open")
 	assertNoMetric(t, got, "kubenpu_dma_mapped_bytes")
-	assertMetric(t, got, "kubenpu_interrupts_total"+labels, 7)
+	assertInterrupts(got)
 }
 
 func TestGPUMemory(t *testing.T) {

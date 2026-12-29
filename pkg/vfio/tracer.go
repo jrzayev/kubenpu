@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/cilium/ebpf"
@@ -14,6 +16,13 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 )
+
+const (
+	procIrqPath   = "/proc/irq"
+	unknownVector = "unknown"
+)
+
+var vectorPattern = regexp.MustCompile(`^vfio-msix?\[([0-9]+)]`)
 
 type Process struct {
 	CgroupID uint64
@@ -44,6 +53,7 @@ type Interrupts struct {
 	ID         InterruptID
 	Process    Process
 	PciAddress string
+	Vector     string
 	Count      uint64
 	Final      bool
 
@@ -61,6 +71,7 @@ type Tracer struct {
 	links   []link.Link
 	groups  map[openfiles.Device]groupInfo
 	devices []discovery.Device
+	irqPath string
 
 	closeOnce sync.Once
 }
@@ -81,7 +92,7 @@ func Hooks() ([]string, error) {
 }
 
 func New(debug bool) (*Tracer, error) {
-	t := &Tracer{groups: make(map[openfiles.Device]groupInfo)}
+	t := &Tracer{groups: make(map[openfiles.Device]groupInfo), irqPath: procIrqPath}
 
 	err := loadBpfObjects(&t.objs, bpfutil.LoadOptions(debug))
 	if errors.Is(err, ebpf.ErrNotSupported) {
@@ -126,7 +137,7 @@ func (t *Tracer) AddDevice(device discovery.Device, vendorID uint32) error {
 func (t *Tracer) programs() []*ebpf.Program {
 	return []*ebpf.Program{
 		t.objs.KubenpuVfioMsihandler,
-		t.objs.KubenpuEventfdCtxFdgetExit,
+		t.objs.KubenpuRequestThreadedIrq,
 		t.objs.KubenpuVfioSetIrqsExit,
 		t.objs.KubenpuVfioSetIrqs,
 		t.objs.KubenpuVfioIommuRelease,
@@ -241,15 +252,25 @@ func (t *Tracer) addDeviceIrqs(device discovery.Device, holder openfiles.Holder)
 	}
 
 	added := make([]uint32, 0, len(irqs))
+	var nameErr error
 	for _, irq := range irqs {
 		count := bpfVfioInterruptCount{CgroupId: holder.CgroupID, Tgid: holder.TGID, Address: address}
+
+		name, err := discovery.ReadIrqHandler(t.irqPath, irq)
+		if err != nil {
+			nameErr = fmt.Errorf("failed to read interrupt names of %s: %w", device.PciAddress, err)
+		}
+		if vector, ok := strings.CutSuffix(name, "("+device.PciAddress+")"); ok {
+			encodeText(count.Vector[:], vector)
+		}
+
 		if err = t.objs.VfioIrqs.Put(&irq, &count); err != nil {
-			return added, fmt.Errorf("failed to add interrupt %d of %s: %w", irq, device.PciAddress, err)
+			return added, errors.Join(nameErr, fmt.Errorf("failed to add interrupt %d of %s: %w", irq, device.PciAddress, err))
 		}
 		added = append(added, irq)
 	}
 
-	return added, nil
+	return added, nameErr
 }
 
 func closedFiles(seeded, holders []openfiles.Holder) []openfiles.Holder {
@@ -385,7 +406,7 @@ func (t *Tracer) Interrupts() ([]Interrupts, error) {
 	iter = t.objs.VfioInterrupts.Iterate()
 	for iter.Next(&key, &raw) {
 		entry := newInterrupts(raw, generations)
-		entry.ID = InterruptID{Eventfd: key.Eventfd, RegisteredNs: raw.RegisteredNs}
+		entry.ID = InterruptID{Eventfd: key.Eventfd, RegisteredNs: raw.RegisteredNs, Irq: key.Irq}
 		entry.Final = entry.Final || key.RetiredNs != 0
 		entry.key = key
 		interrupts = append(interrupts, entry)
@@ -410,15 +431,25 @@ func (t *Tracer) Interrupts() ([]Interrupts, error) {
 func newInterrupts(raw bpfVfioInterruptCount, generations map[bpfVfioPciAddress]uint64) Interrupts {
 	return Interrupts{
 		Process:    Process{CgroupID: raw.CgroupId, TGID: raw.Tgid},
-		PciAddress: decodeAddress(raw.Address),
+		PciAddress: decodeText(raw.Address.Name[:]),
+		Vector:     vectorNumber(decodeText(raw.Vector[:])),
 		Count:      raw.Count,
 		Final:      raw.Generation < generations[raw.Address],
 		raw:        raw,
 	}
 }
 
+func vectorNumber(name string) string {
+	match := vectorPattern.FindStringSubmatch(name)
+	if match == nil {
+		return unknownVector
+	}
+
+	return match[1]
+}
+
 func (t *Tracer) DeleteInterrupts(i Interrupts) (bool, error) {
-	if i.ID.Irq != 0 {
+	if i.ID.Eventfd == 0 {
 		return t.deleteIrq(i.ID.Irq)
 	}
 
@@ -452,30 +483,38 @@ func (t *Tracer) DeleteInterrupts(i Interrupts) (bool, error) {
 func encodeAddress(address string) (bpfVfioPciAddress, error) {
 	var encoded bpfVfioPciAddress
 
-	if address == "" || len(address) >= len(encoded.Name) {
+	if !encodeText(encoded.Name[:], address) {
 		return bpfVfioPciAddress{}, fmt.Errorf("invalid PCI address %q", address)
-	}
-
-	for i, c := range []byte(address) {
-		if c > math.MaxInt8 {
-			return bpfVfioPciAddress{}, fmt.Errorf("invalid PCI address %q", address)
-		}
-		encoded.Name[i] = int8(c)
 	}
 
 	return encoded, nil
 }
 
-func decodeAddress(address bpfVfioPciAddress) string {
-	name := make([]byte, 0, len(address.Name))
-	for _, c := range address.Name {
+func encodeText(encoded []int8, text string) bool {
+	if text == "" || len(text) >= len(encoded) {
+		return false
+	}
+
+	for i, c := range []byte(text) {
+		if c > math.MaxInt8 {
+			return false
+		}
+		encoded[i] = int8(c)
+	}
+
+	return true
+}
+
+func decodeText(encoded []int8) string {
+	text := make([]byte, 0, len(encoded))
+	for _, c := range encoded {
 		if c <= 0 {
 			break
 		}
-		name = append(name, byte(c))
+		text = append(text, byte(c))
 	}
 
-	return string(name)
+	return string(text)
 }
 
 func (t *Tracer) SkippedEvents() (uint64, error) {

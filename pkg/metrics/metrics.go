@@ -88,7 +88,7 @@ type targetSeries struct {
 	jobs          uint64
 	openAtStart   uint64
 	accessDenied  uint64
-	interrupts    uint64
+	interrupts    map[string]uint64
 	hasAlloc      bool
 	hasSubmit     bool
 	hasJob        bool
@@ -274,7 +274,7 @@ func NewCollector() *Collector {
 		interruptsDesc: prometheus.NewDesc(
 			"kubenpu_interrupts_total",
 			"Total number of interrupts sent by the VFIO device",
-			[]string{"namespace", "pod", "container", "device", "vendor"},
+			[]string{"namespace", "pod", "container", "device", "vendor", "vector"},
 			nil,
 		),
 		gpuMemoryDesc: prometheus.NewDesc(
@@ -518,12 +518,12 @@ func (c *Collector) collectTargets(ch chan<- prometheus.Metric) {
 			)
 		}
 
-		if series.interrupts > 0 {
+		for vector, count := range series.interrupts {
 			ch <- prometheus.MustNewConstMetric(
 				c.interruptsDesc,
 				prometheus.CounterValue,
-				float64(series.interrupts),
-				labels...,
+				float64(count),
+				append(labels[:len(labels):len(labels)], vector)...,
 			)
 		}
 	}
@@ -608,7 +608,7 @@ func (c *Collector) target(t Target) *targetSeries {
 
 	series, ok := c.targets[t]
 	if !ok {
-		series = &targetSeries{kinds: make(map[string]*kindSeries)}
+		series = &targetSeries{kinds: make(map[string]*kindSeries), interrupts: make(map[string]uint64)}
 		c.targets[t] = series
 	}
 
@@ -680,11 +680,15 @@ func (c *Collector) RecordAccessDenied(t Target) {
 	c.target(t).accessDenied++
 }
 
-func (c *Collector) RecordInterrupts(t Target, count uint64) {
+func (c *Collector) RecordInterrupts(t Target, vector string, count uint64) {
+	if count == 0 {
+		return
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.target(t).interrupts += count
+	c.target(t).interrupts[vector] += count
 }
 
 func (c *Collector) SetOpenDevices(open map[Target]uint64) {

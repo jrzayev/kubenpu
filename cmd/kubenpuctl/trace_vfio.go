@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -34,8 +35,8 @@ type vfioUse struct {
 }
 
 type vfioUsage struct {
-	open       string
-	interrupts uint64
+	open     string
+	channels map[string]uint64
 }
 
 type vfioRow struct {
@@ -46,6 +47,14 @@ type vfioRow struct {
 	Open       string
 	Interrupts uint64
 	DMA        memorySize
+}
+
+type vfioChannel struct {
+	PID        uint32
+	Comm       string
+	Device     string
+	Vector     string
+	Interrupts uint64
 }
 
 type vfioTrace struct {
@@ -188,26 +197,35 @@ func (t *vfioTrace) readMemory(files []vfio.OpenFile, mappings []vfio.Mapping) {
 }
 
 func (t *vfioTrace) readInterrupts(interrupts []vfio.Interrupts) {
-	counts := make(map[vfioUse]uint64, len(interrupts))
+	counts := make(map[vfioUse]map[string]uint64)
 	for _, entry := range interrupts {
-		counts[vfioUse{tgid: entry.Process.TGID, device: entry.PciAddress}] += entry.Count
+		key := vfioUse{tgid: entry.Process.TGID, device: entry.PciAddress}
+		if counts[key] == nil {
+			counts[key] = make(map[string]uint64)
+		}
+		counts[key][entry.Vector] += entry.Count
 	}
 
-	for key, count := range counts {
-		t.use(key.tgid, key.device).interrupts = count
+	for key, channels := range counts {
+		t.use(key.tgid, key.device).channels = channels
 	}
 }
 
 func (t *vfioTrace) rows() []vfioRow {
 	rows := make([]vfioRow, 0, len(t.usage))
 	for key, usage := range t.usage {
+		var interrupts uint64
+		for _, count := range usage.channels {
+			interrupts += count
+		}
+
 		rows = append(rows, vfioRow{
 			PID:        key.tgid,
 			Comm:       t.calls.comm(key.tgid),
 			Device:     key.device,
 			Vendor:     t.vendors[key.device],
 			Open:       usage.open,
-			Interrupts: usage.interrupts,
+			Interrupts: interrupts,
 			DMA:        t.memory[key.tgid],
 		})
 	}
@@ -222,6 +240,36 @@ func (t *vfioTrace) rows() []vfioRow {
 	return rows
 }
 
+func (t *vfioTrace) channels() []vfioChannel {
+	var channels []vfioChannel
+	for key, usage := range t.usage {
+		for vector, count := range usage.channels {
+			if count == 0 {
+				continue
+			}
+
+			channels = append(channels, vfioChannel{
+				PID:        key.tgid,
+				Comm:       t.calls.comm(key.tgid),
+				Device:     key.device,
+				Vector:     vector,
+				Interrupts: count,
+			})
+		}
+	}
+
+	slices.SortFunc(channels, func(a, b vfioChannel) int {
+		return cmp.Or(
+			cmp.Compare(a.PID, b.PID),
+			cmp.Compare(a.Device, b.Device),
+			cmp.Compare(len(a.Vector), len(b.Vector)),
+			cmp.Compare(a.Vector, b.Vector),
+		)
+	})
+
+	return channels
+}
+
 func printVfio(w io.Writer, rows []vfioRow, duration time.Duration) {
 	if len(rows) == 0 {
 		_, _ = fmt.Fprintf(w, "no process used a VFIO device in %s\n", duration)
@@ -233,6 +281,15 @@ func printVfio(w io.Writer, rows []vfioRow, duration time.Duration) {
 	for _, r := range rows {
 		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%s\n",
 			r.PID, r.Comm, r.Device, r.Vendor, r.Open, r.Interrupts, r.DMA)
+	}
+	_ = tw.Flush()
+}
+
+func printVfioChannels(w io.Writer, channels []vfioChannel) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "PID\tCOMM\tDEVICE\tCHANNEL\tINTERRUPTS")
+	for _, c := range channels {
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d\n", c.PID, c.Comm, c.Device, c.Vector, c.Interrupts)
 	}
 	_ = tw.Flush()
 }

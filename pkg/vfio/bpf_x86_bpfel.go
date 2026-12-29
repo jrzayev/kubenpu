@@ -38,12 +38,15 @@ type bpfVfioInterruptCount struct {
 	Generation   uint64
 	Tgid         uint32
 	Address      bpfVfioPciAddress
+	Vector       [16]int8
 }
 
 type bpfVfioInterruptKey struct {
 	_         structs.HostLayout
 	Eventfd   uint64
 	RetiredNs uint64
+	Irq       uint32
+	Pad       uint32
 }
 
 type bpfVfioMapping struct {
@@ -65,22 +68,22 @@ type bpfVfioPciAddress struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	bpfMapIrqSetups                   = "irq_setups"
-	bpfMapVfioDropped                 = "vfio_dropped"
-	bpfMapVfioFiles                   = "vfio_files"
-	bpfMapVfioGenerations             = "vfio_generations"
-	bpfMapVfioGroups                  = "vfio_groups"
-	bpfMapVfioInterrupts              = "vfio_interrupts"
-	bpfMapVfioIrqs                    = "vfio_irqs"
-	bpfMapVfioMappings                = "vfio_mappings"
-	bpfProgKubenpuEventfdCtxFdgetExit = "kubenpu_eventfd_ctx_fdget_exit"
-	bpfProgKubenpuVfioGroupOpenExit   = "kubenpu_vfio_group_open_exit"
-	bpfProgKubenpuVfioGroupRelease    = "kubenpu_vfio_group_release"
-	bpfProgKubenpuVfioIommuIoctlExit  = "kubenpu_vfio_iommu_ioctl_exit"
-	bpfProgKubenpuVfioIommuRelease    = "kubenpu_vfio_iommu_release"
-	bpfProgKubenpuVfioMsihandler      = "kubenpu_vfio_msihandler"
-	bpfProgKubenpuVfioSetIrqs         = "kubenpu_vfio_set_irqs"
-	bpfProgKubenpuVfioSetIrqsExit     = "kubenpu_vfio_set_irqs_exit"
+	bpfMapIrqSetups                  = "irq_setups"
+	bpfMapVfioDropped                = "vfio_dropped"
+	bpfMapVfioFiles                  = "vfio_files"
+	bpfMapVfioGenerations            = "vfio_generations"
+	bpfMapVfioGroups                 = "vfio_groups"
+	bpfMapVfioInterrupts             = "vfio_interrupts"
+	bpfMapVfioIrqs                   = "vfio_irqs"
+	bpfMapVfioMappings               = "vfio_mappings"
+	bpfProgKubenpuRequestThreadedIrq = "kubenpu_request_threaded_irq"
+	bpfProgKubenpuVfioGroupOpenExit  = "kubenpu_vfio_group_open_exit"
+	bpfProgKubenpuVfioGroupRelease   = "kubenpu_vfio_group_release"
+	bpfProgKubenpuVfioIommuIoctlExit = "kubenpu_vfio_iommu_ioctl_exit"
+	bpfProgKubenpuVfioIommuRelease   = "kubenpu_vfio_iommu_release"
+	bpfProgKubenpuVfioMsihandler     = "kubenpu_vfio_msihandler"
+	bpfProgKubenpuVfioSetIrqs        = "kubenpu_vfio_set_irqs"
+	bpfProgKubenpuVfioSetIrqsExit    = "kubenpu_vfio_set_irqs_exit"
 )
 
 // loadBpf returns the embedded CollectionSpec for bpf.
@@ -125,14 +128,14 @@ type bpfSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfProgramSpecs struct {
-	KubenpuEventfdCtxFdgetExit *ebpf.ProgramSpec `ebpf:"kubenpu_eventfd_ctx_fdget_exit"`
-	KubenpuVfioGroupOpenExit   *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_group_open_exit"`
-	KubenpuVfioGroupRelease    *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_group_release"`
-	KubenpuVfioIommuIoctlExit  *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_iommu_ioctl_exit"`
-	KubenpuVfioIommuRelease    *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_iommu_release"`
-	KubenpuVfioMsihandler      *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_msihandler"`
-	KubenpuVfioSetIrqs         *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_set_irqs"`
-	KubenpuVfioSetIrqsExit     *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_set_irqs_exit"`
+	KubenpuRequestThreadedIrq *ebpf.ProgramSpec `ebpf:"kubenpu_request_threaded_irq"`
+	KubenpuVfioGroupOpenExit  *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_group_open_exit"`
+	KubenpuVfioGroupRelease   *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_group_release"`
+	KubenpuVfioIommuIoctlExit *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_iommu_ioctl_exit"`
+	KubenpuVfioIommuRelease   *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_iommu_release"`
+	KubenpuVfioMsihandler     *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_msihandler"`
+	KubenpuVfioSetIrqs        *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_set_irqs"`
+	KubenpuVfioSetIrqsExit    *ebpf.ProgramSpec `ebpf:"kubenpu_vfio_set_irqs_exit"`
 }
 
 // bpfMapSpecs contains maps before they are loaded into the kernel.
@@ -208,19 +211,19 @@ type bpfVariables struct {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfPrograms struct {
-	KubenpuEventfdCtxFdgetExit *ebpf.Program `ebpf:"kubenpu_eventfd_ctx_fdget_exit"`
-	KubenpuVfioGroupOpenExit   *ebpf.Program `ebpf:"kubenpu_vfio_group_open_exit"`
-	KubenpuVfioGroupRelease    *ebpf.Program `ebpf:"kubenpu_vfio_group_release"`
-	KubenpuVfioIommuIoctlExit  *ebpf.Program `ebpf:"kubenpu_vfio_iommu_ioctl_exit"`
-	KubenpuVfioIommuRelease    *ebpf.Program `ebpf:"kubenpu_vfio_iommu_release"`
-	KubenpuVfioMsihandler      *ebpf.Program `ebpf:"kubenpu_vfio_msihandler"`
-	KubenpuVfioSetIrqs         *ebpf.Program `ebpf:"kubenpu_vfio_set_irqs"`
-	KubenpuVfioSetIrqsExit     *ebpf.Program `ebpf:"kubenpu_vfio_set_irqs_exit"`
+	KubenpuRequestThreadedIrq *ebpf.Program `ebpf:"kubenpu_request_threaded_irq"`
+	KubenpuVfioGroupOpenExit  *ebpf.Program `ebpf:"kubenpu_vfio_group_open_exit"`
+	KubenpuVfioGroupRelease   *ebpf.Program `ebpf:"kubenpu_vfio_group_release"`
+	KubenpuVfioIommuIoctlExit *ebpf.Program `ebpf:"kubenpu_vfio_iommu_ioctl_exit"`
+	KubenpuVfioIommuRelease   *ebpf.Program `ebpf:"kubenpu_vfio_iommu_release"`
+	KubenpuVfioMsihandler     *ebpf.Program `ebpf:"kubenpu_vfio_msihandler"`
+	KubenpuVfioSetIrqs        *ebpf.Program `ebpf:"kubenpu_vfio_set_irqs"`
+	KubenpuVfioSetIrqsExit    *ebpf.Program `ebpf:"kubenpu_vfio_set_irqs_exit"`
 }
 
 func (p *bpfPrograms) Close() error {
 	return _BpfClose(
-		p.KubenpuEventfdCtxFdgetExit,
+		p.KubenpuRequestThreadedIrq,
 		p.KubenpuVfioGroupOpenExit,
 		p.KubenpuVfioGroupRelease,
 		p.KubenpuVfioIommuIoctlExit,

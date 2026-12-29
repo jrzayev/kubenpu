@@ -172,6 +172,24 @@ func ReadMsiIrqs(deviceSysfsPath string) ([]uint32, error) {
 	return irqs, nil
 }
 
+func ReadIrqHandler(irqPath string, irq uint32) (string, error) {
+	entries, err := os.ReadDir(filepath.Join(irqPath, strconv.FormatUint(uint64(irq), 10)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			return entry.Name(), nil
+		}
+	}
+
+	return "", nil
+}
+
 func readNode(sysfsPath, devPath string) (Node, error) {
 	path := filepath.Join(sysfsPath, "dev")
 

@@ -41,11 +41,12 @@ make build
 GOOS=linux GOARCH=amd64 go build -o bin/ ./hack/vfiotest ./hack/nvidiatest
 ```
 
-Give the VM an IOMMU and the `edu` test device of QEMU. Add these options to
-your QEMU command, and `intel_iommu=on` to the kernel command line of the VM:
+Give the VM an IOMMU and two test devices of QEMU: `edu` has one MSI vector,
+`igb` has several MSI-X vectors. Add these options to your QEMU command, and
+`intel_iommu=on` to the kernel command line of the VM:
 
 ```
--machine q35,kernel-irqchip=split -device intel-iommu,intremap=on -device edu,addr=4
+-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on -device edu,addr=4 -device igb,addr=5
 ```
 
 Copy the repository into the VM and run the tests there as root, in the
@@ -56,9 +57,13 @@ VFIO:
 
 ```shell
 modprobe vfio-pci
-echo vfio-pci > /sys/bus/pci/devices/0000:00:04.0/driver_override
-echo 0000:00:04.0 > /sys/bus/pci/drivers_probe
-bin/vfiotest -device 0000:00:04.0 -agent bin/agent
+for device in 0000:00:04.0 0000:00:05.0; do
+  path=/sys/bus/pci/devices/$device
+  echo vfio-pci > "$path/driver_override"
+  [ ! -e "$path/driver" ] || echo "$device" > "$path/driver/unbind"
+  echo "$device" > /sys/bus/pci/drivers_probe
+  bin/vfiotest -device "$device" -agent bin/agent
+done
 ```
 
 NVIDIA, with stub modules instead of the real driver. This needs the headers of

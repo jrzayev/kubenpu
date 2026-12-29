@@ -21,7 +21,8 @@ const (
 	tpuAddress  = "0000:00:04.0"
 	vfioAddress = "0000:00:05.0"
 
-	vfioMajor = 240
+	vfioMajor  = 240
+	testVector = "37"
 )
 
 type fakeVfioSource struct {
@@ -154,15 +155,21 @@ func deviceLabels(pod, device, vendor string) string {
 	return fmt.Sprintf("{container=app,device=%s,namespace=ns,pod=%s,vendor=%s}", device, pod, vendor)
 }
 
+func interruptsName(pod, device, vector, vendor string) string {
+	return fmt.Sprintf("kubenpu_interrupts_total{container=app,device=%s,namespace=ns,pod=%s,vector=%s,vendor=%s}",
+		device, pod, vector, vendor)
+}
+
 func dmaLabels(pod, vendor string) string {
 	return fmt.Sprintf("{container=app,namespace=ns,pod=%s,vendor=%s}", pod, vendor)
 }
 
 func interruptsOf(process vfio.Process, eventfd, count uint64) vfio.Interrupts {
 	return vfio.Interrupts{
-		ID:         vfio.InterruptID{Eventfd: eventfd, RegisteredNs: eventfd},
+		ID:         vfio.InterruptID{Eventfd: eventfd, RegisteredNs: eventfd, Irq: 60},
 		Process:    process,
 		PciAddress: tpuAddress,
+		Vector:     testVector,
 		Count:      count,
 	}
 }
@@ -172,6 +179,7 @@ func interruptNumberOf(process vfio.Process, irq uint32, count uint64) vfio.Inte
 		ID:         vfio.InterruptID{Irq: irq},
 		Process:    process,
 		PciAddress: tpuAddress,
+		Vector:     testVector,
 		Count:      count,
 	}
 }
@@ -183,7 +191,7 @@ func droppedBy(got map[string]float64, reason string) float64 {
 func TestVfioReaderDelta(t *testing.T) {
 	rt := newVfioReaderTest(t)
 	rt.source.interrupts = []vfio.Interrupts{interruptsOf(rt.addProcess(1, "pod"), 1, 10)}
-	name := "kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu")
+	name := interruptsName("pod", tpuAddress, testVector, "tpu")
 
 	rt.want(rt.read(0), map[string]float64{name: 10})
 	rt.want(rt.read(time.Second), map[string]float64{name: 10})
@@ -201,7 +209,7 @@ func TestVfioReaderProcessExit(t *testing.T) {
 	process := rt.addProcess(1, "pod")
 	rt.source.files = []vfio.OpenFile{{Process: process, Major: vfioMajor}}
 	rt.source.interrupts = []vfio.Interrupts{interruptsOf(process, 1, 10)}
-	name := "kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu")
+	name := interruptsName("pod", tpuAddress, testVector, "tpu")
 
 	rt.want(rt.read(0), map[string]float64{
 		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"): 1,
@@ -268,9 +276,9 @@ func TestVfioReaderNameResolvedLater(t *testing.T) {
 	rt.addProcess(1, "pod")
 	rt.source.interrupts[0].Count = 20
 	rt.want(rt.read(time.Second), map[string]float64{
-		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"):      1,
-		"kubenpu_dma_mapped_bytes" + dmaLabels("pod", "tpu"):                4096,
-		"kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu"): 21,
+		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"): 1,
+		"kubenpu_dma_mapped_bytes" + dmaLabels("pod", "tpu"):           4096,
+		interruptsName("pod", tpuAddress, testVector, "tpu"):           21,
 	})
 }
 
@@ -364,8 +372,8 @@ func TestVfioReaderTwoProcessesInOnePod(t *testing.T) {
 		"kubenpu_dma_mapped_bytes" + dmaLabels("pod", "vfio"):            3,
 	}
 	counters := map[string]float64{
-		"kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu"):   15,
-		"kubenpu_interrupts_total" + deviceLabels("pod", vfioAddress, "vfio"): 7,
+		interruptsName("pod", tpuAddress, testVector, "tpu"):   15,
+		interruptsName("pod", vfioAddress, testVector, "vfio"): 7,
 	}
 	all := maps.Clone(open)
 	maps.Copy(all, counters)
@@ -373,10 +381,10 @@ func TestVfioReaderTwoProcessesInOnePod(t *testing.T) {
 
 	rt.source.files = rt.source.files[:1]
 	rt.want(rt.read(time.Second), map[string]float64{
-		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"):        1,
-		"kubenpu_dma_mapped_bytes" + dmaLabels("pod", "tpu"):                  100,
-		"kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu"):   15,
-		"kubenpu_interrupts_total" + deviceLabels("pod", vfioAddress, "vfio"): 7,
+		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"): 1,
+		"kubenpu_dma_mapped_bytes" + dmaLabels("pod", "tpu"):           100,
+		interruptsName("pod", tpuAddress, testVector, "tpu"):           15,
+		interruptsName("pod", vfioAddress, testVector, "vfio"):         7,
 	})
 
 	rt.source.files = nil
@@ -388,7 +396,7 @@ func TestVfioReaderInterruptNumbers(t *testing.T) {
 	rt := newVfioReaderTest(t)
 	process := rt.addProcess(1, "pod")
 	rt.source.interrupts = []vfio.Interrupts{interruptNumberOf(process, 50, 0), interruptNumberOf(process, 51, 10)}
-	name := "kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu")
+	name := interruptsName("pod", tpuAddress, testVector, "tpu")
 
 	rt.want(rt.read(0), map[string]float64{name: 10})
 
@@ -407,10 +415,86 @@ func TestVfioReaderInterruptNumbers(t *testing.T) {
 
 	rt.source.interrupts[2].Count = 10
 	rt.want(rt.read(vfioRetention), map[string]float64{name: 26})
-	if len(rt.source.interrupts) != 1 || rt.source.interrupts[0].ID.Irq != 0 {
+	if len(rt.source.interrupts) != 1 || rt.source.interrupts[0].ID.Eventfd != 1 {
 		t.Errorf("kernel entries = %+v, want only the eventfd", rt.source.interrupts)
 	}
 	rt.want(rt.read(vfioRetention), map[string]float64{name: 26})
+}
+
+func TestVfioReaderVectors(t *testing.T) {
+	const start = 7
+
+	rt := newVfioReaderTest(t)
+	first, second := rt.addProcess(1, "pod"), rt.addProcess(2, "other")
+
+	entry := func(id vfio.InterruptID, process vfio.Process, device, vector string, count uint64) vfio.Interrupts {
+		return vfio.Interrupts{ID: id, Process: process, PciAddress: device, Vector: vector, Count: count}
+	}
+	wantSum := func(got map[string]float64, entries []vfio.Interrupts) {
+		t.Helper()
+
+		var total, counted float64
+		for name, value := range got {
+			if strings.HasPrefix(name, "kubenpu_interrupts_total{") {
+				total += value
+			}
+		}
+		for _, e := range entries {
+			counted += float64(e.Count)
+		}
+		if total != counted {
+			t.Errorf("sum over all vectors = %v, want %v", total, counted)
+		}
+	}
+
+	rt.source.interrupts = []vfio.Interrupts{
+		entry(vfio.InterruptID{Irq: 50}, first, tpuAddress, "1", 10),
+		entry(vfio.InterruptID{Irq: 51}, first, tpuAddress, "37", 1),
+		entry(vfio.InterruptID{Irq: 52}, first, tpuAddress, "unknown", 2),
+		entry(vfio.InterruptID{Irq: 53}, first, tpuAddress, "2", 0),
+		entry(vfio.InterruptID{Eventfd: 9, RegisteredNs: start, Irq: 60}, first, vfioAddress, "1", 4),
+	}
+	want := map[string]float64{
+		interruptsName("pod", tpuAddress, "1", "tpu"):       10,
+		interruptsName("pod", tpuAddress, "37", "tpu"):      1,
+		interruptsName("pod", tpuAddress, "unknown", "tpu"): 2,
+		interruptsName("pod", vfioAddress, "1", "vfio"):     4,
+	}
+	got := rt.read(0)
+	rt.want(got, want)
+	wantSum(got, rt.source.interrupts)
+
+	rt.source.interrupts = append(rt.source.interrupts,
+		entry(vfio.InterruptID{Eventfd: 1, RegisteredNs: start, Irq: 51}, first, tpuAddress, "37", 3),
+		entry(vfio.InterruptID{Eventfd: 2, RegisteredNs: start, Irq: 51}, first, tpuAddress, "37", 5),
+		entry(vfio.InterruptID{Eventfd: 1, RegisteredNs: start, Irq: 50}, first, tpuAddress, "1", 6),
+	)
+	want[interruptsName("pod", tpuAddress, "37", "tpu")] = 9
+	want[interruptsName("pod", tpuAddress, "1", "tpu")] = 16
+	rt.want(rt.read(time.Second), want)
+
+	for i := range rt.source.interrupts {
+		rt.source.interrupts[i].Final = true
+	}
+	rt.source.interrupts[1].Count++
+	rt.source.interrupts[4].Count += 2
+	rt.source.interrupts = append(rt.source.interrupts,
+		entry(vfio.InterruptID{Eventfd: 1, RegisteredNs: start + 1, Irq: 51}, second, vfioAddress, "0", 8),
+	)
+	want[interruptsName("pod", tpuAddress, "37", "tpu")]++
+	want[interruptsName("pod", vfioAddress, "1", "vfio")] += 2
+	want[interruptsName("other", vfioAddress, "0", "vfio")] = 8
+	entries := slices.Clone(rt.source.interrupts)
+	rt.want(rt.read(time.Second), want)
+
+	rt.want(rt.read(vfioRetention), want)
+	if len(rt.source.interrupts) != 1 || rt.source.interrupts[0].Process != second {
+		t.Errorf("kernel entries = %+v, want only the entry of the second process", rt.source.interrupts)
+	}
+
+	got = rt.read(vfioRetention)
+	rt.want(got, want)
+	wantSum(got, entries)
 }
 
 func TestVfioReaderSeededDMA(t *testing.T) {
@@ -477,9 +561,10 @@ func TestVfioReaderErrors(t *testing.T) {
 	process := rt.addProcess(1, "pod")
 	rt.source.files = []vfio.OpenFile{{Process: process, Major: vfioMajor}}
 	rt.source.interrupts = []vfio.Interrupts{interruptsOf(process, 1, 10)}
+	name := interruptsName("pod", tpuAddress, testVector, "tpu")
 	want := map[string]float64{
-		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"):      1,
-		"kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu"): 10,
+		"kubenpu_device_open" + deviceLabels("pod", tpuAddress, "tpu"): 1,
+		name: 10,
 	}
 	rt.want(rt.read(0), want)
 
@@ -500,7 +585,7 @@ func TestVfioReaderErrors(t *testing.T) {
 	rt.source.deleteErr = nil
 	rt.source.interrupts[0].Count = 12
 	delete(want, "kubenpu_device_open"+deviceLabels("pod", tpuAddress, "tpu"))
-	want["kubenpu_interrupts_total"+deviceLabels("pod", tpuAddress, "tpu")] = 12
+	want[name] = 12
 	rt.want(rt.read(4*vfioRetention), want)
 }
 
@@ -509,7 +594,7 @@ func TestVfioReaderRun(t *testing.T) {
 	process := rt.addProcess(1, "pod")
 	rt.source.files = []vfio.OpenFile{{Process: process, Major: vfioMajor}}
 	rt.source.interrupts = []vfio.Interrupts{interruptsOf(process, 1, 10)}
-	name := "kubenpu_interrupts_total" + deviceLabels("pod", tpuAddress, "tpu")
+	name := interruptsName("pod", tpuAddress, testVector, "tpu")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

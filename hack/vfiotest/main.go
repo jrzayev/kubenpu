@@ -6,11 +6,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -43,6 +45,7 @@ const (
 	irqDataEventfd = 1 << 2
 	irqTrigger     = 1 << 5
 	irqIndexMSI    = 1
+	irqIndexMSIX   = 2
 
 	regionBar0   = 0
 	regionConfig = 7
@@ -53,6 +56,16 @@ const (
 	eduRaiseIrq = 0x60
 	eduAckIrq   = 0x64
 
+	igbPciID          = "8086:10c9"
+	igbIrqConfig      = 0x1514
+	igbIrqConfigMSIX  = 1<<4 | 1<<31
+	igbIrqRaise       = 0x1520
+	igbIrqUnmask      = 0x1524
+	igbIrqAutoClear   = 0x152C
+	igbIrqAck         = 0x1580
+	msixVectors       = 8
+	allMsixVectorBits = 1<<msixVectors - 1
+
 	dmaIova          = 1 << 32
 	extraDMA         = 1 << 20
 	interruptTimeout = 5000
@@ -60,7 +73,10 @@ const (
 	maxDMAMiB        = 1024
 )
 
-var pciAddressPattern = regexp.MustCompile(`^[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+var (
+	pciAddressPattern = regexp.MustCompile(`^[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+	msixStart         = []int{0, 2, 3, 7}
+)
 
 type config struct {
 	device      string
@@ -132,7 +148,7 @@ type irqSet struct {
 	index uint32
 	start uint32
 	count uint32
-	fd    int32
+	fds   [msixVectors]int32
 }
 
 type bindIommufd struct {
@@ -146,7 +162,8 @@ type session struct {
 	container int
 	group     int
 	device    int
-	eventfd   int
+	msix      bool
+	eventfds  map[int]int
 	bar       []byte
 	memory    []byte
 	received  uint64
@@ -361,55 +378,116 @@ func (s *session) setupInterrupts() error {
 		return fmt.Errorf("map BAR0: %w", err)
 	}
 
-	return s.setNewEventfd()
+	if !s.msix {
+		return s.setNewEventfds(0)
+	}
+
+	s.writeRegister(igbIrqConfig, igbIrqConfigMSIX)
+	s.writeRegister(igbIrqAutoClear, allMsixVectorBits)
+	s.writeRegister(igbIrqUnmask, allMsixVectorBits)
+	return s.setNewEventfds(msixStart...)
 }
 
-func (s *session) setNewEventfd() error {
-	eventfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
-	if err != nil {
-		return fmt.Errorf("create eventfd: %w", err)
+func (s *session) setNewEventfds(vectors ...int) error {
+	old := s.eventfds
+	s.eventfds = make(map[int]int, len(vectors))
+
+	for _, vector := range vectors {
+		eventfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+		if err != nil {
+			return fmt.Errorf("create eventfd: %w", err)
+		}
+		s.eventfds[vector] = eventfd
 	}
 
-	old := s.eventfd
-	s.eventfd = eventfd
-	if err = s.enableInterrupts(); err != nil || old == 0 {
-		return err
+	return errors.Join(s.enableInterrupts(), closeEventfds(old))
+}
+
+func closeEventfds(eventfds map[int]int) error {
+	var errs []error
+	for _, eventfd := range slices.Compact(slices.Sorted(maps.Values(eventfds))) {
+		errs = append(errs, unix.Close(eventfd))
 	}
 
-	return unix.Close(old)
+	return errors.Join(errs...)
+}
+
+func (s *session) setIrqs(arg irqSet) error {
+	arg.argsz = uint32(unsafe.Sizeof(arg))
+	arg.index = irqIndexMSI
+	if s.msix {
+		arg.index = irqIndexMSIX
+	}
+
+	_, err := ioctl("VFIO_DEVICE_SET_IRQS", s.device, vfioDeviceSetIrqs, unsafe.Pointer(&arg))
+	return err
 }
 
 func (s *session) enableInterrupts() error {
-	eventfd, err := descriptor(s.eventfd)
-	if err != nil {
-		return err
+	arg := irqSet{flags: irqDataEventfd | irqTrigger, count: 1}
+	if s.msix {
+		arg.count = msixVectors
 	}
 
-	arg := irqSet{flags: irqDataEventfd | irqTrigger, index: irqIndexMSI, count: 1, fd: eventfd}
-	arg.argsz = uint32(unsafe.Sizeof(arg))
-	_, err = ioctl("VFIO_DEVICE_SET_IRQS", s.device, vfioDeviceSetIrqs, unsafe.Pointer(&arg))
-	return err
+	for vector := range arg.fds {
+		arg.fds[vector] = -1
+	}
+	for vector, eventfd := range s.eventfds {
+		fd, err := descriptor(eventfd)
+		if err != nil {
+			return err
+		}
+		arg.fds[vector] = fd
+	}
+
+	return s.setIrqs(arg)
 }
 
 func (s *session) disableInterrupts() error {
-	arg := irqSet{flags: irqDataNone | irqTrigger, index: irqIndexMSI}
-	arg.argsz = uint32(unsafe.Sizeof(arg))
-	_, err := ioctl("VFIO_DEVICE_SET_IRQS", s.device, vfioDeviceSetIrqs, unsafe.Pointer(&arg))
-	return err
+	return s.setIrqs(irqSet{flags: irqDataNone | irqTrigger})
 }
 
 func (s *session) writeRegister(offset int, value uint32) {
 	atomic.StoreUint32((*uint32)(unsafe.Pointer(&s.bar[offset])), value)
 }
 
-func (s *session) raise(count int) error {
-	eventfd, err := descriptor(s.eventfd)
+func (s *session) raiseIrq(vector int) {
+	if s.msix {
+		s.writeRegister(igbIrqRaise, 1<<vector)
+		return
+	}
+
+	s.writeRegister(eduRaiseIrq, 1)
+}
+
+func (s *session) ackIrq(vector int) {
+	if s.msix {
+		s.writeRegister(igbIrqAck, 1<<vector)
+		s.writeRegister(igbIrqUnmask, 1<<vector)
+		return
+	}
+
+	s.writeRegister(eduAckIrq, 1)
+}
+
+func (s *session) raiseAll(count int) error {
+	for _, vector := range slices.Sorted(maps.Keys(s.eventfds)) {
+		if err := s.raise(vector, count); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (s *session) raise(vector, count int) error {
+	eventfd, err := descriptor(s.eventfds[vector])
 	if err != nil {
 		return err
 	}
 
 	for range count {
-		s.writeRegister(eduRaiseIrq, 1)
+		s.raiseIrq(vector)
 
 		fds := []unix.PollFd{{Fd: eventfd, Events: unix.POLLIN}}
 		n, err := unix.Poll(fds, interruptTimeout)
@@ -420,31 +498,37 @@ func (s *session) raise(count int) error {
 			return fmt.Errorf("wait for interrupt: %w", err)
 		}
 		if n == 0 {
-			return fmt.Errorf("no interrupt after %d ms, received %d", interruptTimeout, s.received)
+			return fmt.Errorf("no interrupt of vector %d after %d ms, received %d", vector, interruptTimeout, s.received)
 		}
 
 		var value [8]byte
-		if _, err = unix.Read(s.eventfd, value[:]); err != nil {
+		if _, err = unix.Read(s.eventfds[vector], value[:]); err != nil {
 			return fmt.Errorf("read eventfd: %w", err)
 		}
 		s.received += binary.NativeEndian.Uint64(value[:])
-		s.writeRegister(eduAckIrq, 1)
+		s.ackIrq(vector)
 	}
 
 	return nil
 }
 
 func (s *session) setup(cfg config) error {
+	pciID, err := readPciID(cfg.device)
+	if err != nil {
+		return err
+	}
+	s.msix = pciID == igbPciID
+
 	open := s.openGroup
 	if cfg.cdev {
 		open = s.openCdev
 	}
-	if err := open(cfg.device); err != nil {
+	if err = open(cfg.device); err != nil {
 		return err
 	}
 
 	if cfg.dmaMiB > 0 {
-		if err := s.setupDMA(uint64(cfg.dmaMiB)<<20, cfg.updateVaddr); err != nil {
+		if err = s.setupDMA(uint64(cfg.dmaMiB)<<20, cfg.updateVaddr); err != nil {
 			return err
 		}
 	}
@@ -465,7 +549,8 @@ func (s *session) close() error {
 		}
 	}
 
-	for _, fd := range []int{s.eventfd, s.device, s.group, s.container} {
+	errs = append(errs, closeEventfds(s.eventfds))
+	for _, fd := range []int{s.device, s.group, s.container} {
 		if fd > 0 {
 			errs = append(errs, unix.Close(fd))
 		}
@@ -482,7 +567,7 @@ func run(ctx context.Context, cfg config) error {
 	}
 
 	if cfg.interrupts > 0 {
-		if err := s.raise(cfg.interrupts / 2); err != nil {
+		if err := s.raiseAll(cfg.interrupts / 2); err != nil {
 			return err
 		}
 
@@ -492,7 +577,7 @@ func run(ctx context.Context, cfg config) error {
 			}
 		}
 
-		if err := s.raise(cfg.interrupts - cfg.interrupts/2); err != nil {
+		if err := s.raiseAll(cfg.interrupts - cfg.interrupts/2); err != nil {
 			return err
 		}
 	}
@@ -516,11 +601,11 @@ func run(ctx context.Context, cfg config) error {
 func main() {
 	var cfg config
 
-	flag.StringVar(&cfg.device, "device", "", "PCI address of a QEMU edu device bound to vfio-pci")
-	flag.IntVar(&cfg.interrupts, "interrupts", 100, "number of MSI interrupts to raise")
+	flag.StringVar(&cfg.device, "device", "", "PCI address of a QEMU edu (MSI) or igb (MSI-X) device bound to vfio-pci")
+	flag.IntVar(&cfg.interrupts, "interrupts", 100, "number of interrupts to raise on each vector in use")
 	flag.IntVar(&cfg.dmaMiB, "dma", 4, "MiB to keep mapped for DMA")
 	flag.DurationVar(&cfg.hold, "hold", 10*time.Second, "how long to keep the device open after the work")
-	flag.BoolVar(&cfg.rearm, "rearm", false, "disable and enable interrupts with the same eventfd half way")
+	flag.BoolVar(&cfg.rearm, "rearm", false, "disable and enable interrupts with the same eventfds half way")
 	flag.BoolVar(&cfg.updateVaddr, "update-vaddr", false, "update the vaddr of the mapping, it must not change the mapped size")
 	flag.BoolVar(&cfg.unmapAll, "unmap-all", false, "unmap all DMA memory after the hold and hold again")
 	flag.BoolVar(&cfg.cdev, "cdev", false, "open the VFIO character device of the PCI device with iommufd")

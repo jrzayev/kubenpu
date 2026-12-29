@@ -64,8 +64,8 @@ func TestVfioTrace(t *testing.T) {
 	mapping := func(tgid uint32, bytes uint64, seeded bool) vfio.Mapping {
 		return vfio.Mapping{Process: vfio.Process{TGID: tgid}, Bytes: bytes, Seeded: seeded}
 	}
-	interrupts := func(tgid uint32, device string, count uint64) vfio.Interrupts {
-		return vfio.Interrupts{Process: vfio.Process{TGID: tgid}, PciAddress: device, Count: count}
+	interrupts := func(tgid uint32, device, vector string, count uint64) vfio.Interrupts {
+		return vfio.Interrupts{Process: vfio.Process{TGID: tgid}, PciAddress: device, Vector: vector, Count: count}
 	}
 
 	source := &fakeVfio{
@@ -85,7 +85,9 @@ func TestVfioTrace(t *testing.T) {
 	source.files = []vfio.OpenFile{file(1, 0, false), file(1, 1, false), file(2, 0, true), file(4, 0, false), file(6, 0, false)}
 	source.mappings = []vfio.Mapping{mapping(1, 80, false), mapping(6, 9, true), mapping(6, 3, false)}
 	source.interrupts = []vfio.Interrupts{
-		interrupts(1, testTPU, 40), interrupts(1, testTPU, 2), interrupts(2, testTPU, 7), interrupts(8, testCdevTPU, 3),
+		interrupts(1, testTPU, "10", 25), interrupts(1, testTPU, "unknown", 4), interrupts(1, testTPU, "9", 1),
+		interrupts(1, testTPU, "10", 10), interrupts(1, testTPU, "37", 2), interrupts(1, testTPU, "2", 0),
+		interrupts(1, testOtherTPU, "0", 0), interrupts(2, testTPU, "1", 7), interrupts(8, testCdevTPU, "0", 3),
 	}
 	if err := trace.read(); err != nil {
 		t.Fatalf("read() error = %v", err)
@@ -93,6 +95,7 @@ func TestVfioTrace(t *testing.T) {
 
 	var buf bytes.Buffer
 	printVfio(&buf, trace.rows(), time.Second)
+	printVfioChannels(&buf, trace.channels())
 
 	var got []string
 	for line := range strings.Lines(buf.String()) {
@@ -109,6 +112,13 @@ func TestVfioTrace(t *testing.T) {
 		"5 libtpu 0000:00:04.0 tpu no 0 unknown",
 		"6 libtpu 0000:00:04.0 tpu yes 0 unknown",
 		"8 libtpu 0000:00:06.0 tpu unknown 3 unknown",
+		"PID COMM DEVICE CHANNEL INTERRUPTS",
+		"1 libtpu 0000:00:04.0 9 1",
+		"1 libtpu 0000:00:04.0 10 35",
+		"1 libtpu 0000:00:04.0 37 2",
+		"1 libtpu 0000:00:04.0 unknown 4",
+		"2 libtpu 0000:00:04.0 1 7",
+		"8 libtpu 0000:00:06.0 0 3",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("printVfio() =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -125,6 +135,9 @@ func TestVfioTraceWithoutUse(t *testing.T) {
 	printVfio(&buf, trace.rows(), 10*time.Second)
 	if want := "no process used a VFIO device in 10s\n"; buf.String() != want {
 		t.Errorf("printVfio() = %q, want %q", buf.String(), want)
+	}
+	if channels := trace.channels(); len(channels) != 0 {
+		t.Errorf("channels() = %+v, want none", channels)
 	}
 }
 

@@ -1256,6 +1256,64 @@
       ]
     },
     {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Interrupts by channel",
+      "description": "Interrupts per second, each line is one interrupt channel of the device. What a channel means depends on the device and its driver. On a TPU v5e we measured one interrupt per job on channel 37, this is not documented by Google and can change.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 70
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "eps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod, device, vector) (rate(kubenpu_interrupts_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+          "legendFormat": "{{namespace}}/{{pod}} {{device}} channel {{vector}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 17,
       "type": "row",
       "title": "Access control",
@@ -1264,7 +1322,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 70
+        "y": 78
       },
       "panels": []
     },
@@ -1281,7 +1339,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 71
+        "y": 79
       },
       "fieldConfig": {
         "defaults": {

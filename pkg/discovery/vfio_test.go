@@ -297,6 +297,35 @@ func TestReadMsiIrqs(t *testing.T) {
 	}
 }
 
+func TestReadIrqHandler(t *testing.T) {
+	const name = "vfio-msix[37](0000:00:05.0)"
+
+	tree := newVfioTree(t)
+	path := t.TempDir()
+	tree.write(filepath.Join(path, "24", "smp_affinity"), "f\n")
+	tree.write(filepath.Join(path, "24", name, "file"), "")
+	tree.write(filepath.Join(path, "25", "smp_affinity"), "f\n")
+	tree.write(filepath.Join(path, "26"), "")
+
+	tests := []struct {
+		name    string
+		irq     uint32
+		want    string
+		wantErr bool
+	}{
+		{name: "handler", irq: 24, want: name},
+		{name: "no handler", irq: 25},
+		{name: "not a directory", irq: 26, wantErr: true},
+		{name: "unknown number", irq: 27},
+	}
+
+	for _, tt := range tests {
+		if got, err := ReadIrqHandler(path, tt.irq); got != tt.want || (err != nil) != tt.wantErr {
+			t.Errorf("%s: ReadIrqHandler() = %q, %v, want %q, error %v", tt.name, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
 func TestParsePciIDs(t *testing.T) {
 	ids, err := ParsePciIDs([]string{"8086:5917", "10DE:20b0"})
 	if err != nil {

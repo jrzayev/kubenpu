@@ -7,7 +7,7 @@
 #define MAX_ENTRIES_VFIO_MAPPINGS	1024
 #define MAX_ENTRIES_VFIO_INTERRUPTS	16384
 #define PCI_ADDRESS_LEN	20
-#define MAX_ERRNO	4095
+#define VECTOR_NAME_LEN	16
 
 #define VFIO_IOMMU_MAP_DMA	0x3B71
 #define VFIO_IOMMU_UNMAP_DMA	0x3B72
@@ -49,6 +49,8 @@ struct vfio_pci_address {
 struct vfio_interrupt_key {
   __u64  eventfd;
   __u64  retired_ns;
+  __u32  irq;
+  __u32  _pad;
 };
 
 struct vfio_interrupt_count {
@@ -58,6 +60,7 @@ struct vfio_interrupt_count {
   __u64  generation;
   __u32  tgid;
   struct vfio_pci_address address;
+  char  vector[VECTOR_NAME_LEN];
 };
 
 struct irq_setup {
@@ -145,14 +148,20 @@ static __always_inline void count_dropped(void) {
   }
 }
 
-static __always_inline bool same_address(const struct vfio_pci_address *a, const struct vfio_pci_address *b) {
-  for (int i = 0; i < PCI_ADDRESS_LEN; i++) {
-    if (a->name[i] != b->name[i]) {
+static __always_inline bool same_text(const char *a, const char *b, int size) {
+  for (int i = 0; i < size; i++) {
+    if (a[i] != b[i]) {
       return false;
     }
   }
 
   return true;
+}
+
+static __always_inline bool same_vector(const struct vfio_interrupt_count *a, const struct vfio_interrupt_count *b) {
+  return a->cgroup_id == b->cgroup_id && a->tgid == b->tgid &&
+         same_text(a->address.name, b->address.name, PCI_ADDRESS_LEN) &&
+         same_text(a->vector, b->vector, VECTOR_NAME_LEN);
 }
 
 static long find_holder(struct bpf_map *map, const __u64 *key, struct vfio_file *file, struct vfio_mapping *mapping) {
@@ -338,28 +347,26 @@ int BPF_PROG(kubenpu_vfio_set_irqs_exit, struct vfio_pci_core_device *vdev, __u3
   return 0;
 }
 
-SEC("fexit/eventfd_ctx_fdget")
-int BPF_PROG(kubenpu_eventfd_ctx_fdget_exit, int fd, struct eventfd_ctx *eventfd) {
+SEC("fentry/request_threaded_irq")
+int BPF_PROG(kubenpu_request_threaded_irq, unsigned int irq, void *handler, void *thread_fn, unsigned long flags,
+             const char *name, void *eventfd) {
   struct irq_setup *setup = bpf_task_storage_get(&irq_setups, bpf_get_current_task_btf(), NULL, 0);
   if (!setup || !setup->active) {
     return 0;
   }
 
-  struct vfio_interrupt_key key = {.eventfd = (__u64)eventfd};
-  if (!key.eventfd || key.eventfd >= (__u64)-MAX_ERRNO) {
-    return 0;
-  }
-
+  struct vfio_interrupt_key key = {.eventfd = (__u64)eventfd, .irq = irq};
   struct vfio_interrupt_count new = {};
   new.cgroup_id = bpf_get_current_cgroup_id();
   new.registered_ns = bpf_ktime_get_ns();
   new.generation = setup->generation;
   new.tgid = bpf_get_current_pid_tgid() >> 32;
   new.address = setup->address;
+  bpf_probe_read_kernel_str(new.vector, sizeof(new.vector), name);
 
   struct vfio_interrupt_count *old = bpf_map_lookup_elem(&vfio_interrupts, &key);
   if (old) {
-    if (old->cgroup_id == new.cgroup_id && old->tgid == new.tgid && same_address(&old->address, &new.address)) {
+    if (same_vector(old, &new)) {
       old->generation = new.generation;
       return 0;
     }
@@ -393,12 +400,11 @@ static __always_inline struct vfio_interrupt_count *active_interrupts(struct vfi
 
 SEC("fentry/vfio_msihandler")
 int BPF_PROG(kubenpu_vfio_msihandler, int irq, void *arg) {
-  struct vfio_interrupt_key key = {.eventfd = (__u64)arg};
-  __u32 number = irq;
+  struct vfio_interrupt_key key = {.eventfd = (__u64)arg, .irq = irq};
 
   struct vfio_interrupt_count *interrupts = active_interrupts(bpf_map_lookup_elem(&vfio_interrupts, &key));
   if (!interrupts) {
-    interrupts = active_interrupts(bpf_map_lookup_elem(&vfio_irqs, &number));
+    interrupts = active_interrupts(bpf_map_lookup_elem(&vfio_irqs, &key.irq));
   }
   if (interrupts) {
     __sync_fetch_and_add(&interrupts->count, 1);

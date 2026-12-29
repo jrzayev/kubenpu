@@ -603,6 +603,9 @@ func (s *traceSession) print(w io.Writer, duration time.Duration) {
 	}
 	if s.vfio != nil {
 		tables = append(tables, func() { printVfio(w, s.vfio.rows(), duration) })
+		if channels := s.vfio.channels(); len(channels) > 0 {
+			tables = append(tables, func() { printVfioChannels(w, channels) })
+		}
 	}
 
 	for i, table := range tables {
@@ -649,6 +652,9 @@ var traceCmd = &cobra.Command{
 	Long: `trace counts the ioctls of DRM, accel and NVIDIA devices per process. It also
 shows the GPU memory of processes that use an NVIDIA GPU, and for VFIO devices
 which process uses the device, its interrupts and its DMA size.
+
+The interrupts are also shown per channel, the number in vfio-msix[N]. What a
+channel means depends on the device and its driver.
 
 Memory is read every 500ms, the largest size is shown. It is unknown when the
 process opened the device before trace started, or ended too fast to be read.

@@ -52,7 +52,7 @@ func TestArgumentSizes(t *testing.T) {
 		{"dma_map", unsafe.Sizeof(dmaMap{}), 32},
 		{"dma_unmap", unsafe.Sizeof(dmaUnmap{}), 24},
 		{"region_info", unsafe.Sizeof(regionInfo{}), 32},
-		{"irq_set", unsafe.Sizeof(irqSet{}), 24},
+		{"irq_set", unsafe.Sizeof(irqSet{}), 52},
 		{"bind_iommufd", unsafe.Sizeof(bindIommufd{}), 16},
 	}
 
@@ -69,7 +69,11 @@ kubenpu_device_open{container="a",device="0000:00:03.0",vendor="vfio"} 1
 kubenpu_device_open{container="b",device="0000:00:03.0",vendor="vfio"} 2
 kubenpu_device_open{container="b",device="0000:00:04.0",vendor="vfio"} 4
 kubenpu_device_open_at_start{container="a",device="0000:00:03.0",vendor="vfio"} 8
-kubenpu_interrupts_total{container="a",device="0000:00:03.0",vendor="vfio"} 1.2345678e+07
+kubenpu_interrupts_total{container="a",device="0000:00:03.0",vector="0",vendor="vfio"} 1.2345678e+07
+kubenpu_interrupts_total{container="a",device="0000:00:03.0",vector="37",vendor="vfio"} 3
+kubenpu_interrupts_total{container="b",device="0000:00:03.0",vector="37",vendor="vfio"} 1
+kubenpu_interrupts_total{container="b",device="0000:00:03.0",vector="unknown",vendor="vfio"} 5
+kubenpu_interrupts_total{container="b",device="0000:00:04.0",vector="2",vendor="vfio"} 9
 kubenpu_dma_mapped_bytes{container="a",vendor="vfio"} 1.048576e+06
 go_goroutines 7
 `
@@ -78,7 +82,7 @@ go_goroutines 7
 	if err != nil {
 		t.Fatalf("readSample() error = %v", err)
 	}
-	if want := (sample{open: "3", interrupts: "12345678", dma: "1048576"}); got != want {
+	if want := (sample{open: "3", interrupts: "0:12345678,37:4,unknown:5", dma: "1048576"}); got != want {
 		t.Errorf("readSample() = %v, want %v", got, want)
 	}
 

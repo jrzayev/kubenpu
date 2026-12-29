@@ -2,6 +2,7 @@ package vfio
 
 import (
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"maps"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
@@ -71,7 +73,7 @@ func newMapsTracer(t *testing.T, devices ...discovery.Device) *Tracer {
 	}
 	spec.Programs = nil
 
-	tracer := &Tracer{groups: make(map[openfiles.Device]groupInfo)}
+	tracer := &Tracer{groups: make(map[openfiles.Device]groupInfo), irqPath: t.TempDir()}
 	if err = spec.LoadAndAssign(&tracer.objs.bpfMaps, nil); err != nil {
 		t.Fatalf("LoadAndAssign() error = %v", err)
 	}
@@ -93,6 +95,18 @@ func newMapsTracer(t *testing.T, devices ...discovery.Device) *Tracer {
 	return tracer
 }
 
+func addIrqHandler(t *testing.T, tracer *Tracer, irq, name string) {
+	t.Helper()
+
+	path := filepath.Join(tracer.irqPath, irq)
+	if err := os.MkdirAll(filepath.Join(path, name), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "smp_affinity"), []byte("f\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
 func testInterrupts(t *testing.T, tgid uint32, registeredNs, count uint64) bpfVfioInterruptCount {
 	t.Helper()
 
@@ -101,13 +115,16 @@ func testInterrupts(t *testing.T, tgid uint32, registeredNs, count uint64) bpfVf
 		t.Fatalf("encodeAddress() error = %v", err)
 	}
 
-	return bpfVfioInterruptCount{
+	interrupts := bpfVfioInterruptCount{
 		Count:        count,
 		CgroupId:     100,
 		RegisteredNs: registeredNs,
 		Tgid:         tgid,
 		Address:      address,
 	}
+	encodeText(interrupts.Vector[:], "vfio-msix[37](0")
+
+	return interrupts
 }
 
 func readInterrupts(t *testing.T, tracer *Tracer) []Interrupts {
@@ -130,7 +147,7 @@ func irqAddresses(t *testing.T, tracer *Tracer) map[uint32]string {
 
 	addresses := make(map[uint32]string)
 	for _, entry := range readInterrupts(t, tracer) {
-		if entry.ID.Irq != 0 {
+		if entry.ID.Eventfd == 0 {
 			addresses[entry.ID.Irq] = entry.PciAddress
 		}
 	}
@@ -165,8 +182,8 @@ func TestBPFTypeSizes(t *testing.T) {
 		{"vfio_file", unsafe.Sizeof(bpfVfioFile{}), 32},
 		{"vfio_mapping", unsafe.Sizeof(bpfVfioMapping{}), 32},
 		{"vfio_pci_address", unsafe.Sizeof(bpfVfioPciAddress{}), 20},
-		{"vfio_interrupt_key", unsafe.Sizeof(bpfVfioInterruptKey{}), 16},
-		{"vfio_interrupt_count", unsafe.Sizeof(bpfVfioInterruptCount{}), 56},
+		{"vfio_interrupt_key", unsafe.Sizeof(bpfVfioInterruptKey{}), 24},
+		{"vfio_interrupt_count", unsafe.Sizeof(bpfVfioInterruptCount{}), 72},
 	}
 
 	for _, tt := range tests {
@@ -183,7 +200,7 @@ func TestHooks(t *testing.T) {
 	}
 
 	want := []string{
-		"eventfd_ctx_fdget",
+		"request_threaded_irq",
 		"vfio_group_fops_open",
 		"vfio_group_fops_release",
 		"vfio_iommu_type1_ioctl",
@@ -203,14 +220,42 @@ func TestAddress(t *testing.T) {
 			t.Fatalf("encodeAddress(%q) error = %v", address, err)
 		}
 
-		if got := decodeAddress(encoded); got != address {
-			t.Errorf("decodeAddress(encodeAddress(%q)) = %q", address, got)
+		if got := decodeText(encoded.Name[:]); got != address {
+			t.Errorf("decodeText(encodeAddress(%q)) = %q", address, got)
 		}
 	}
 
 	for _, address := range []string{"", strings.Repeat("0", 20), "0000:00:03.\xff"} {
 		if _, err := encodeAddress(address); err == nil {
 			t.Errorf("encodeAddress(%q) error = nil, want error", address)
+		}
+	}
+}
+
+func TestVectorNumber(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+	}{
+		{"vfio-msi[0]", "0"},
+		{"vfio-msi[3](0000:", "3"},
+		{"vfio-msix[37](0", "37"},
+		{"vfio-msix[2047]", "2047"},
+		{"vfio-msix[37](0000:00:05.0)", "37"},
+		{"", "unknown"},
+		{"vfio-msix[", "unknown"},
+		{"vfio-msix[]", "unknown"},
+		{"vfio-msix[-1]", "unknown"},
+		{"vfio-msix[x]", "unknown"},
+		{"vfio-msix[123456", "unknown"},
+		{"vfio-msiy[1]", "unknown"},
+		{"vfio-intx(0000:", "unknown"},
+		{"other-vfio-msi[1]", "unknown"},
+	}
+
+	for _, tt := range tests {
+		if got := vectorNumber(tt.name); got != tt.want {
+			t.Errorf("vectorNumber(%q) = %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }
@@ -331,7 +376,7 @@ func TestSeedIrqs(t *testing.T) {
 
 	otherGroup := openfiles.Device{Major: testGroup.Major, Minor: 8}
 	tracer := newMapsTracer(t,
-		testDevice(t, "50", "51"),
+		testDevice(t, "50", "51", "52", "53", "54"),
 		discovery.Device{PciAddress: secondAddress, SysfsPath: fakeSysfs(t, "7", "60")},
 		discovery.Device{PciAddress: "0000:00:03.2", SysfsPath: fakeSysfs(t, "7")},
 		discovery.Device{PciAddress: otherAddress, SysfsPath: fakeSysfs(t, "8", "70"), Nodes: []discovery.Node{
@@ -339,19 +384,31 @@ func TestSeedIrqs(t *testing.T) {
 		}},
 	)
 
+	addIrqHandler(t, tracer, "50", "vfio-msix[0]("+testAddress+")")
+	addIrqHandler(t, tracer, "51", "vfio-msix[37]("+testAddress+")")
+	addIrqHandler(t, tracer, "52", "vfio-msix[1]("+otherAddress+")")
+	addIrqHandler(t, tracer, "53", "")
+	addIrqHandler(t, tracer, "60", "vfio-msi[0]("+secondAddress+")")
+
 	holders := []openfiles.Holder{{File: 1, CgroupID: 100, TGID: 42, Major: testGroup.Major, Minor: testGroup.Minor}}
 	if err := tracer.Seed(func([]openfiles.Device) ([]openfiles.Holder, error) { return holders, nil }); err != nil {
 		t.Fatalf("Seed() error = %v", err)
 	}
 
-	want := map[uint32]string{50: testAddress, 51: testAddress, 60: secondAddress}
+	want := map[uint32]string{
+		50: testAddress, 51: testAddress, 52: testAddress, 53: testAddress, 54: testAddress, 60: secondAddress,
+	}
 	if got := irqAddresses(t, tracer); !maps.Equal(got, want) {
 		t.Errorf("interrupt numbers = %v, want %v", got, want)
 	}
 
+	vectors := map[uint32]string{50: "0", 51: "37", 52: "unknown", 53: "unknown", 54: "unknown", 60: "0"}
 	for _, entry := range readInterrupts(t, tracer) {
 		if entry.Process != (Process{CgroupID: 100, TGID: 42}) || entry.Count != 0 || entry.Final {
 			t.Errorf("interrupt %d = %+v, want an active entry of the holder without a count", entry.ID.Irq, entry)
+		}
+		if entry.Vector != vectors[entry.ID.Irq] {
+			t.Errorf("interrupt %d: Vector = %q, want %q", entry.ID.Irq, entry.Vector, vectors[entry.ID.Irq])
 		}
 	}
 
@@ -361,6 +418,25 @@ func TestSeedIrqs(t *testing.T) {
 	}
 	if len(files) != 1 || !files[0].Seeded {
 		t.Errorf("OpenFiles() = %+v, want one seeded file", files)
+	}
+}
+
+func TestSeedUnreadableIrqNames(t *testing.T) {
+	tracer := newMapsTracer(t, testDevice(t, "50", "51"))
+	if err := os.WriteFile(filepath.Join(tracer.irqPath, "50"), nil, 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	addIrqHandler(t, tracer, "51", "vfio-msix[1]("+testAddress+")")
+
+	holders := []openfiles.Holder{{File: 1, CgroupID: 100, TGID: 42, Major: testGroup.Major, Minor: testGroup.Minor}}
+	err := tracer.Seed(func([]openfiles.Device) ([]openfiles.Holder, error) { return holders, nil })
+	if err == nil || !strings.Contains(err.Error(), "failed to read interrupt names of "+testAddress) {
+		t.Errorf("Seed() error = %v, want an error about the names", err)
+	}
+
+	got := readInterrupts(t, tracer)
+	if len(got) != 2 || got[0].Vector != "unknown" || got[1].Vector != "1" {
+		t.Errorf("Interrupts() = %+v, want interrupt 50 with an unknown vector and 51 with vector 1", got)
 	}
 }
 
@@ -513,6 +589,7 @@ func TestInterruptHandler(t *testing.T) {
 	tests := []struct {
 		name        string
 		eventfd     bool
+		otherIrq    bool
 		disabled    bool
 		irq         bool
 		generation  uint64
@@ -521,9 +598,11 @@ func TestInterruptHandler(t *testing.T) {
 	}{
 		{name: "nothing is known"},
 		{name: "eventfd is known", eventfd: true, wantEventfd: 1},
+		{name: "eventfd of another interrupt number", eventfd: true, otherIrq: true},
 		{name: "eventfd of disabled interrupts", eventfd: true, disabled: true, generation: 1},
 		{name: "only the interrupt number is known", irq: true, wantIrq: 1},
 		{name: "both are known", eventfd: true, irq: true, wantEventfd: 1},
+		{name: "eventfd is known for another number only", eventfd: true, otherIrq: true, irq: true, wantIrq: 1},
 		{name: "interrupts were disabled since the start", irq: true, generation: 1},
 		{name: "interrupts were set again", eventfd: true, irq: true, generation: 1, wantEventfd: 1},
 	}
@@ -560,7 +639,10 @@ func TestInterruptHandler(t *testing.T) {
 				}
 			}
 
-			key := bpfVfioInterruptKey{Eventfd: eventfd}
+			key := bpfVfioInterruptKey{Eventfd: eventfd, Irq: irq}
+			if tt.otherIrq {
+				key.Irq++
+			}
 			if !tt.disabled {
 				count.Generation = tt.generation
 			}
@@ -597,6 +679,189 @@ func TestInterruptHandler(t *testing.T) {
 			}
 			if got.Count != tt.wantIrq {
 				t.Errorf("count of the interrupt number = %d, want %d", got.Count, tt.wantIrq)
+			}
+		})
+	}
+}
+
+type irqSetup struct {
+	Generation uint64
+	Active     uint32
+	Address    [20]int8
+}
+
+func irqSetupProgram(t *testing.T, setups *ebpf.Map, value irqSetup) *ebpf.Program {
+	t.Helper()
+
+	setup, err := binary.Append(nil, binary.NativeEndian, value)
+	if err != nil {
+		t.Fatalf("Append() error = %v", err)
+	}
+
+	instructions := asm.Instructions{
+		asm.FnGetCurrentTaskBtf.Call(),
+		asm.LoadMapPtr(asm.R1, setups.FD()),
+		asm.Mov.Reg(asm.R2, asm.R0),
+		asm.Mov.Imm(asm.R3, 0),
+		asm.Mov.Imm(asm.R4, 1),
+		asm.FnTaskStorageGet.Call(),
+		asm.JEq.Imm(asm.R0, 0, "exit"),
+	}
+	for offset := 0; offset < len(setup); offset += 8 {
+		instructions = append(instructions,
+			asm.LoadImm(asm.R1, int64(binary.NativeEndian.Uint64(setup[offset:])), asm.DWord),
+			asm.StoreMem(asm.R0, int16(offset), asm.R1, asm.DWord),
+		)
+	}
+	instructions = append(instructions,
+		asm.Mov.Imm(asm.R0, 0).WithSymbol("exit"),
+		asm.Return(),
+	)
+
+	program, err := ebpf.NewProgram(&ebpf.ProgramSpec{
+		Type:         ebpf.Tracing,
+		AttachType:   ebpf.AttachTraceFEntry,
+		AttachTo:     "bpf_fentry_test1",
+		License:      "GPL",
+		Instructions: instructions,
+	})
+	if err != nil {
+		t.Fatalf("NewProgram() error = %v", err)
+	}
+
+	return program
+}
+
+func TestInterruptSetup(t *testing.T) {
+	const (
+		irq        = 16
+		eventfd    = 21
+		generation = 4
+	)
+
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to load eBPF programs")
+	}
+
+	spec, err := loadBpf()
+	if err != nil {
+		t.Fatalf("loadBpf() error = %v", err)
+	}
+	program := spec.Programs[bpfProgKubenpuRequestThreadedIrq]
+	program.AttachTo = "bpf_fentry_test6"
+	spec.Programs = map[string]*ebpf.ProgramSpec{bpfProgKubenpuRequestThreadedIrq: program}
+
+	address, err := encodeAddress(testAddress)
+	if err != nil {
+		t.Fatalf("encodeAddress() error = %v", err)
+	}
+	otherAddress, err := encodeAddress("0000:00:05.0")
+	if err != nil {
+		t.Fatalf("encodeAddress() error = %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		change  func(*bpfVfioInterruptCount)
+		retired bool
+	}{
+		{name: "set again", change: func(*bpfVfioInterruptCount) {}},
+		{name: "disabled and set again", change: func(c *bpfVfioInterruptCount) { c.Generation-- }},
+		{name: "reused by another process", change: func(c *bpfVfioInterruptCount) { c.Tgid++ }, retired: true},
+		{name: "reused by another container", change: func(c *bpfVfioInterruptCount) { c.CgroupId++ }, retired: true},
+		{name: "reused for another device", change: func(c *bpfVfioInterruptCount) { c.Address = otherAddress }, retired: true},
+		{name: "reused for another vector", change: func(c *bpfVfioInterruptCount) { encodeText(c.Vector[:], "vfio-msix[3](00") }, retired: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var objs struct {
+				bpfMaps
+				Program *ebpf.Program `ebpf:"kubenpu_request_threaded_irq"`
+			}
+			err := spec.LoadAndAssign(&objs, nil)
+			if errors.Is(err, ebpf.ErrNotSupported) {
+				t.Skipf("requires fentry: %v", err)
+			}
+			if err != nil {
+				t.Fatalf("LoadAndAssign() error = %v", err)
+			}
+			defer objs.Close()
+			defer objs.Program.Close()
+
+			tracer := &Tracer{objs: bpfObjects{bpfMaps: objs.bpfMaps}}
+			attach := func(program *ebpf.Program) link.Link {
+				l, aerr := link.AttachTracing(link.TracingOptions{Program: program})
+				if errors.Is(aerr, ebpf.ErrNotSupported) {
+					t.Skipf("requires fentry: %v", aerr)
+				}
+				if aerr != nil {
+					t.Fatalf("AttachTracing() error = %v", aerr)
+				}
+				return l
+			}
+			run := func() []Interrupts {
+				if _, rerr := objs.Program.Run(nil); rerr != nil {
+					t.Fatalf("Run() error = %v", rerr)
+				}
+				return readInterrupts(t, tracer)
+			}
+
+			defer attach(objs.Program).Close()
+			if got := run(); len(got) != 0 {
+				t.Fatalf("Interrupts() of a call without SET_IRQS = %+v, want none", got)
+			}
+
+			finished := irqSetupProgram(t, objs.IrqSetups, irqSetup{Generation: generation, Address: address.Name})
+			defer finished.Close()
+			finishedLink := attach(finished)
+			if got := run(); len(got) != 0 {
+				t.Fatalf("Interrupts() of a call after SET_IRQS = %+v, want none", got)
+			}
+			if err = finishedLink.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+
+			setup := irqSetupProgram(t, objs.IrqSetups, irqSetup{Generation: generation, Active: 1, Address: address.Name})
+			defer setup.Close()
+			defer attach(setup).Close()
+
+			first := run()
+			if len(first) != 1 {
+				t.Fatalf("Interrupts() = %+v, want one entry", first)
+			}
+			if id := first[0].ID; id.Eventfd != eventfd || id.Irq != irq || id.RegisteredNs == 0 {
+				t.Errorf("ID = %+v, want eventfd %d and interrupt %d", id, eventfd, irq)
+			}
+			if first[0].Process.TGID == 0 || first[0].PciAddress != testAddress || first[0].Vector != "unknown" ||
+				first[0].Count != 0 || first[0].raw.Generation != generation {
+				t.Errorf("Interrupts() = %+v, want an active entry with an unknown vector and without a count", first[0])
+			}
+
+			old := first[0].raw
+			old.Count = 7
+			tt.change(&old)
+			if err = objs.VfioInterrupts.Put(&first[0].key, &old); err != nil {
+				t.Fatalf("Put() error = %v", err)
+			}
+
+			got := run()
+			if !tt.retired {
+				old.Generation = generation
+				if len(got) != 1 || got[0].raw != old || got[0].Final {
+					t.Errorf("Interrupts() = %+v, want only %+v", got, old)
+				}
+				return
+			}
+
+			if len(got) != 2 {
+				t.Fatalf("Interrupts() = %+v, want the old and the new entry", got)
+			}
+			if got[0].raw != old || !got[0].Final {
+				t.Errorf("old entry = %+v, want %+v as final", got[0], old)
+			}
+			if got[1].Count != 0 || got[1].Final || got[1].Process != first[0].Process || got[1].PciAddress != testAddress {
+				t.Errorf("new entry = %+v, want an active entry without a count", got[1])
 			}
 		})
 	}
@@ -655,7 +920,7 @@ func TestInterruptsFinal(t *testing.T) {
 	}
 
 	for i, entry := range entries {
-		key := bpfVfioInterruptKey{Eventfd: uint64(i) + 1, RetiredNs: entry.retiredNs}
+		key := bpfVfioInterruptKey{Eventfd: uint64(i) + 1, RetiredNs: entry.retiredNs, Irq: 50}
 		value := testInterrupts(t, 42, uint64(i), 5)
 		value.Generation = entry.generation
 		if err = tracer.objs.VfioInterrupts.Put(&key, &value); err != nil {
@@ -672,14 +937,18 @@ func TestInterruptsFinal(t *testing.T) {
 		if got[i].Final != entry.final {
 			t.Errorf("%s: Final = %v, want %v", entry.name, got[i].Final, entry.final)
 		}
-		if got[i].PciAddress != testAddress || got[i].Count != 5 || got[i].Process != (Process{CgroupID: 100, TGID: 42}) {
+		if got[i].PciAddress != testAddress || got[i].Vector != "37" || got[i].Count != 5 ||
+			got[i].Process != (Process{CgroupID: 100, TGID: 42}) {
 			t.Errorf("%s: Interrupts() = %+v", entry.name, got[i])
+		}
+		if want := (InterruptID{Eventfd: uint64(i) + 1, RegisteredNs: uint64(i), Irq: 50}); got[i].ID != want {
+			t.Errorf("%s: ID = %+v, want %+v", entry.name, got[i].ID, want)
 		}
 	}
 }
 
 func TestDeleteInterrupts(t *testing.T) {
-	key := bpfVfioInterruptKey{Eventfd: 0xffff888100000000}
+	key := bpfVfioInterruptKey{Eventfd: 0xffff888100000000, Irq: 50}
 
 	t.Run("unchanged entry is deleted", func(t *testing.T) {
 		tracer := newMapsTracer(t)
@@ -687,13 +956,17 @@ func TestDeleteInterrupts(t *testing.T) {
 		if err := tracer.objs.VfioInterrupts.Put(&key, &value); err != nil {
 			t.Fatalf("Put() error = %v", err)
 		}
+		entry := readInterrupts(t, tracer)[0]
+		if err := tracer.objs.VfioIrqs.Put(&key.Irq, &value); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
 
-		deleted, err := tracer.DeleteInterrupts(readInterrupts(t, tracer)[0])
+		deleted, err := tracer.DeleteInterrupts(entry)
 		if err != nil || !deleted {
 			t.Errorf("DeleteInterrupts() = %v, %v, want true, nil", deleted, err)
 		}
-		if got := readInterrupts(t, tracer); len(got) != 0 {
-			t.Errorf("Interrupts() = %+v, want none", got)
+		if got := readInterrupts(t, tracer); len(got) != 1 || got[0].ID != (InterruptID{Irq: key.Irq}) {
+			t.Errorf("Interrupts() = %+v, want only the entry from the start with the same number", got)
 		}
 	})
 
@@ -722,7 +995,7 @@ func TestDeleteInterrupts(t *testing.T) {
 	})
 
 	t.Run("missing entry is not an error", func(t *testing.T) {
-		deleted, err := newMapsTracer(t).DeleteInterrupts(Interrupts{key: key})
+		deleted, err := newMapsTracer(t).DeleteInterrupts(Interrupts{ID: InterruptID{Eventfd: key.Eventfd}, key: key})
 		if err != nil || deleted {
 			t.Errorf("DeleteInterrupts() = %v, %v, want false, nil", deleted, err)
 		}
