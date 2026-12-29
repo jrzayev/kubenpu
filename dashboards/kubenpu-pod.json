@@ -942,71 +942,69 @@
       "id": 17,
       "type": "row",
       "title": "Access control",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 44
       },
-      "panels": [
+      "panels": []
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Denied opens by pod",
+      "description": "Total device opens the policy forbids, since the agent started. In audit mode they still succeed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
         {
-          "id": 18,
-          "type": "timeseries",
-          "title": "Denied opens by pod",
-          "description": "Total device opens the policy forbids, since the agent started. In audit mode they still succeed.",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "gridPos": {
-            "h": 8,
-            "w": 24,
-            "x": 0,
-            "y": 45
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 1,
-                "fillOpacity": 10,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "mean",
-                "max"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (namespace, pod, mode) (kubenpu_access_denied_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\", pod=~\"$pod\"})",
-              "legendFormat": "{{namespace}}/{{pod}} {{mode}}",
-              "refId": "A",
-              "range": true
-            }
-          ]
+          "expr": "sum by (namespace, pod, mode) (kubenpu_access_denied_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\", pod=~\"$pod\"})",
+          "legendFormat": "{{namespace}}/{{pod}} {{mode}}",
+          "refId": "A",
+          "range": true
         }
       ]
     }

@@ -654,81 +654,80 @@
       "id": 12,
       "type": "row",
       "title": "sched_ext placement hints",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 30
       },
-      "panels": [
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "sched_ext events",
+      "description": "Only present when sched_ext placement hints are enabled.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
         {
-          "id": 13,
-          "type": "timeseries",
-          "title": "sched_ext events",
-          "description": "Only present when sched_ext placement hints are enabled.",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "gridPos": {
-            "h": 8,
-            "w": 24,
-            "x": 0,
-            "y": 31
+          "expr": "sum by (event) (rate(kubenpu_sched_ext_events_total{node=~\"$node\"}[$__rate_interval]))",
+          "legendFormat": "{{event}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 1,
-                "fillOpacity": 10,
-                "showPoints": "never",
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "right",
-              "calcs": [
-                "mean",
-                "max"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (event) (rate(kubenpu_sched_ext_events_total{node=~\"$node\"}[$__rate_interval]))",
-              "legendFormat": "{{event}}",
-              "refId": "A",
-              "range": true
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(kubenpu_sched_ext_enabled{node=~\"$node\"})",
-              "legendFormat": "nodes with sched_ext",
-              "refId": "B",
-              "range": true
-            }
-          ]
+          "expr": "sum(kubenpu_sched_ext_enabled{node=~\"$node\"})",
+          "legendFormat": "nodes with sched_ext",
+          "refId": "B",
+          "range": true
         }
       ]
     }
