@@ -39,17 +39,25 @@ jobs:
         run: go vet ./...
 
       - name: test
-        run: go test ./... -count=1
+        run: go test -race ./... -count=1
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - uses: azure/setup-helm@v5
         with:
           version: v4.3.2
           checksum-policy: required
 
-      - name: helm lint
-        run: |
-          helm lint deploy/helm
-          helm template deploy/helm > /dev/null
+      - name: helm lint and schema check
+        run: make check-manifests
 
   lint:
     runs-on: ubuntu-latest

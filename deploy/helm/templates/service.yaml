@@ -1,4 +1,7 @@
 {{- if .Values.service.enabled -}}
+{{- if and .Values.service.nodePort (eq .Values.service.type "ClusterIP") -}}
+{{- fail "service.nodePort requires service.type NodePort or LoadBalancer" -}}
+{{- end -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -12,7 +15,11 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.service.type }}
+  {{- if eq .Values.service.type "ClusterIP" }}
   clusterIP: None
+  {{- else }}
+  externalTrafficPolicy: Local
+  {{- end }}
   selector:
     {{- include "kubenpu.selectorLabels" . | nindent 4 }}
   ports:
@@ -20,4 +27,7 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: metrics
       protocol: TCP
+      {{- with .Values.service.nodePort }}
+      nodePort: {{ . }}
+      {{- end }}
 {{- end }}

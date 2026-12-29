@@ -14,6 +14,7 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
@@ -37,6 +38,7 @@ const (
 type Options struct {
 	ModulePath string
 	Debug      bool
+	KprobeOnly bool
 	Changed    func()
 	Snapshot   func() ([]openfiles.Holder, error)
 }
@@ -93,8 +95,7 @@ func New(opts Options) (*Tracer, error) {
 		t.modules = append(t.modules, &tracedModule{module: m})
 	}
 
-	collection := collectionOptions(opts.Debug)
-	if err = spec.LoadAndAssign(&t.objs, &collection); err != nil {
+	if err = spec.LoadAndAssign(&t.objs, bpfutil.LoadOptions(opts.Debug)); err != nil {
 		return nil, fmt.Errorf("failed to load nvidia maps: %w", err)
 	}
 
@@ -108,19 +109,6 @@ func New(opts Options) (*Tracer, error) {
 	}
 
 	return t, nil
-}
-
-func collectionOptions(debug bool) ebpf.CollectionOptions {
-	if !debug {
-		return ebpf.CollectionOptions{}
-	}
-
-	return ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{
-			LogLevel:     ebpf.LogLevelInstruction,
-			LogSizeStart: 64 * 1024,
-		},
-	}
 }
 
 func (t *Tracer) sharedMaps() map[string]*ebpf.Map {
@@ -248,6 +236,10 @@ func (t *Tracer) conflict(m *tracedModule) string {
 }
 
 func (t *Tracer) attachFentry(m *tracedModule) (*hookSet, string, error) {
+	if t.opts.KprobeOnly {
+		return nil, "fentry is turned off", nil
+	}
+
 	if !hasModuleBTF(m.name) {
 		return nil, "no module BTF", nil
 	}
@@ -418,15 +410,9 @@ func decodeEvent(sample []byte) (loader.Event, error) {
 }
 
 func (t *Tracer) counter(key uint32) (uint64, error) {
-	var perCPU []uint64
-
-	if err := t.objs.NvidiaCounters.Lookup(&key, &perCPU); err != nil {
+	total, err := bpfutil.SumPerCPU(t.objs.NvidiaCounters, key)
+	if err != nil {
 		return 0, fmt.Errorf("read nvidia counter: %w", err)
-	}
-
-	var total uint64
-	for _, v := range perCPU {
-		total += v
 	}
 
 	return total, nil

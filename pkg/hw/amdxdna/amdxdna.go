@@ -19,10 +19,6 @@ func (v *Vendor) Match(d discovery.Device) bool {
 	return d.DriverName == "amdxdna"
 }
 
-func (v *Vendor) Weight(cmd uint32, payload []byte) uint64 {
-	return 0
-}
-
 func (v *Vendor) DeviceStats(d discovery.Device) (hw.Stats, error) {
 	return hw.Stats{}, hw.ErrNotSupported
 }

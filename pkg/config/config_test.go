@@ -114,3 +114,15 @@ func TestLoadLSM(t *testing.T) {
 		t.Errorf("Load() LSMDenyNamespaces = %v, want empty", cfg.LSMDenyNamespaces)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	t.Setenv("KUBENPU_APP_VERSION", "")
+	if got := Load().AppVersion; got != Version {
+		t.Errorf("AppVersion = %q, want %q", got, Version)
+	}
+
+	t.Setenv("KUBENPU_APP_VERSION", "1.2.3")
+	if got := Load().AppVersion; got != "1.2.3" {
+		t.Errorf("AppVersion = %q, want %q", got, "1.2.3")
+	}
+}

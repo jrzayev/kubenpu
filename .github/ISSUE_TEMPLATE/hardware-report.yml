@@ -46,6 +46,8 @@ body:
         - amdgpu
         - amdxdna
         - qaic
+        - nvidia
+        - vfio-pci
         - other
     validations:
       required: true

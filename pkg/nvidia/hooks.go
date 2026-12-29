@@ -7,6 +7,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 )
 
 type hook struct {
@@ -149,10 +150,10 @@ func (t *Tracer) loadPrograms(hooks []hook) (map[string]*ebpf.Program, error) {
 		}
 	}
 
-	opts := collectionOptions(t.opts.Debug)
+	opts := bpfutil.LoadOptions(t.opts.Debug)
 	opts.MapReplacements = replacements
 
-	collection, err := ebpf.NewCollectionWithOptions(spec, opts)
+	collection, err := ebpf.NewCollectionWithOptions(spec, *opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load nvidia programs: %w", err)
 	}

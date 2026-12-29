@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -17,12 +21,15 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
+	"github.com/jrzayev/kubenpu/pkg/nvidia"
 	"github.com/spf13/cobra"
 )
 
 const (
 	minTraceDuration = time.Second
 	maxTraceDuration = time.Hour
+
+	traceQueueSize = 4096
 
 	drmCommandBase = 0x40
 	drmCommandEnd  = 0xa0
@@ -42,6 +49,7 @@ type nodeKey struct {
 type traceDevice struct {
 	address string
 	vendor  string
+	drm     bool
 }
 
 type traceKey struct {
@@ -50,6 +58,7 @@ type traceKey struct {
 	vendor string
 	nr     uint32
 	kind   hw.Kind
+	drm    bool
 }
 
 type traceRow struct {
@@ -59,6 +68,7 @@ type traceRow struct {
 	Vendor string
 	Nr     uint32
 	Kind   hw.Kind
+	Drm    bool
 	Count  uint64
 }
 
@@ -70,6 +80,14 @@ type deviceSummary struct {
 	Wait     uint64
 	Unmapped uint64
 }
+
+type memorySize struct {
+	bytes uint64
+	known bool
+	held  bool
+}
+
+type processMemory map[uint32]memorySize
 
 type traceAggregator struct {
 	nodes       map[nodeKey]traceDevice
@@ -89,7 +107,19 @@ func newTraceAggregator(commOf func(uint32) string) *traceAggregator {
 }
 
 func (a *traceAggregator) addNode(major, minor uint32, address, vendor string) {
-	a.nodes[nodeKey{major: major, minor: minor}] = traceDevice{address: address, vendor: vendor}
+	a.nodes[nodeKey{major: major, minor: minor}] = traceDevice{
+		address: address,
+		vendor:  vendor,
+		drm:     major == driMajor || major == accelMajor,
+	}
+}
+
+func (a *traceAggregator) comm(tgid uint32) string {
+	if _, seen := a.comms[tgid]; !seen {
+		a.comms[tgid] = a.commOf(tgid)
+	}
+
+	return a.comms[tgid]
 }
 
 func (a *traceAggregator) add(e loader.Event) {
@@ -99,16 +129,20 @@ func (a *traceAggregator) add(e loader.Event) {
 		return
 	}
 
-	if _, seen := a.comms[e.TGID]; !seen {
-		a.comms[e.TGID] = a.commOf(e.TGID)
+	a.comm(e.TGID)
+
+	nr := e.Cmd & 0xff
+	if dev.address == discovery.NvidiaUvm {
+		nr = e.Cmd
 	}
 
 	a.counts[traceKey{
 		tgid:   e.TGID,
 		device: dev.address,
 		vendor: dev.vendor,
-		nr:     e.Cmd & 0xff,
+		nr:     nr,
 		kind:   hw.Kind(e.Kind),
+		drm:    dev.drm,
 	}]++
 }
 
@@ -118,11 +152,12 @@ func (a *traceAggregator) rows() []traceRow {
 	for k, count := range a.counts {
 		rows = append(rows, traceRow{
 			PID:    k.tgid,
-			Comm:   a.comms[k.tgid],
+			Comm:   a.comm(k.tgid),
 			Device: k.device,
 			Vendor: k.vendor,
 			Nr:     k.nr,
 			Kind:   k.kind,
+			Drm:    k.drm,
 			Count:  count,
 		})
 	}
@@ -137,7 +172,13 @@ func (a *traceAggregator) rows() []traceRow {
 		if rows[i].Device != rows[j].Device {
 			return rows[i].Device < rows[j].Device
 		}
-		return rows[i].Nr < rows[j].Nr
+		if rows[i].Nr != rows[j].Nr {
+			return rows[i].Nr < rows[j].Nr
+		}
+		if rows[i].Kind != rows[j].Kind {
+			return rows[i].Kind < rows[j].Kind
+		}
+		return !rows[i].Drm && rows[j].Drm
 	})
 
 	return rows
@@ -177,9 +218,32 @@ func (a *traceAggregator) summary() []deviceSummary {
 	return result
 }
 
-func ioctlLabel(nr uint32) string {
+func (m memorySize) String() string {
+	if !m.known || (m.bytes == 0 && !m.held) {
+		return "unknown"
+	}
+
+	return strconv.FormatUint(m.bytes, 10)
+}
+
+func (p processMemory) update(current map[uint32]memorySize) {
+	for tgid, size := range p {
+		size.held = false
+		p[tgid] = size
+	}
+
+	for tgid, size := range current {
+		if size.known {
+			size.bytes = max(size.bytes, p[tgid].bytes)
+		}
+		size.held = true
+		p[tgid] = size
+	}
+}
+
+func ioctlLabel(nr uint32, drm bool) string {
 	label := "0x" + strconv.FormatUint(uint64(nr), 16)
-	if nr < drmCommandBase || nr >= drmCommandEnd {
+	if drm && (nr < drmCommandBase || nr >= drmCommandEnd) {
 		label += " (core)"
 	}
 	return label
@@ -190,6 +254,13 @@ func kindLabel(k hw.Kind) string {
 		return "-"
 	}
 	return k.String()
+}
+
+func countLabel(vendor string, count uint64) string {
+	if vendor == nvidiaVendor {
+		return "-"
+	}
+	return strconv.FormatUint(count, 10)
 }
 
 func procComm(tgid uint32) string {
@@ -218,7 +289,7 @@ func printTrace(w io.Writer, a *traceAggregator, duration time.Duration) {
 	_, _ = fmt.Fprintln(tw, "PID\tCOMM\tDEVICE\tVENDOR\tIOCTL\tKIND\tCOUNT")
 	for _, r := range rows {
 		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n",
-			r.PID, r.Comm, r.Device, r.Vendor, ioctlLabel(r.Nr), kindLabel(r.Kind), r.Count)
+			r.PID, r.Comm, r.Device, r.Vendor, ioctlLabel(r.Nr, r.Drm), kindLabel(r.Kind), r.Count)
 	}
 	_ = tw.Flush()
 
@@ -227,25 +298,26 @@ func printTrace(w io.Writer, a *traceAggregator, duration time.Duration) {
 	tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "DEVICE\tVENDOR\tSUBMIT\tALLOC\tWAIT\tUNMAPPED")
 	for _, s := range a.summary() {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%d\n",
-			s.Device, s.Vendor, s.Submit, s.Alloc, s.Wait, s.Unmapped)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%d\n",
+			s.Device, s.Vendor, countLabel(s.Vendor, s.Submit), s.Alloc, countLabel(s.Vendor, s.Wait), s.Unmapped)
 	}
 	_ = tw.Flush()
 }
 
-func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discovery.Device, all bool) (int, error) {
-	registered := 0
+func drmTraceDevices(devices []discovery.Device, all bool) []discovery.Device {
+	return slices.DeleteFunc(slices.Clone(devices), func(d discovery.Device) bool {
+		if d.IsNvidia() {
+			return !all || !slices.ContainsFunc(d.Nodes, func(n discovery.Node) bool { return n.Major == driMajor })
+		}
+		return d.IsVfio() || (!all && hw.GetVendor(d) == nil)
+	})
+}
+
+func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discovery.Device) error {
 	vendorsLoaded := make(map[string]bool)
 
 	for _, d := range devices {
-		if d.IsVfio() || (d.IsNvidia() && !all) {
-			continue
-		}
-
 		vendor := hw.GetVendor(d)
-		if vendor == nil && !all {
-			continue
-		}
 
 		var vendorID uint32
 		vendorName := "-"
@@ -256,50 +328,283 @@ func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discov
 
 		for _, n := range d.Nodes {
 			if err := l.AddDevice(n.Major, n.Minor, vendorID); err != nil {
-				return registered, err
+				return err
 			}
 			a.addNode(n.Major, n.Minor, d.PciAddress, vendorName)
 		}
-		registered++
 
 		if vendor == nil || vendorsLoaded[vendorName] {
 			continue
 		}
 
 		if err := l.AddVendorIoctls(vendorID, vendor); err != nil {
-			return registered, err
+			return err
 		}
 		vendorsLoaded[vendorName] = true
 	}
 
-	return registered, nil
+	return nil
 }
 
-func newTraceLoader(all, debug bool) (*loader.Loader, error) {
-	var (
-		l   *loader.Loader
-		err error
-	)
-
+func startLoader(a *traceAggregator, devices []discovery.Device, all, debug bool) (*loader.Loader, error) {
+	newLoader := loader.NewLoader
 	if all {
-		l, err = loader.NewTraceLoader(debug)
-	} else {
-		l, err = loader.NewLoader(debug)
+		newLoader = loader.NewTraceLoader
 	}
 
+	l, err := newLoader(debug)
 	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return nil, fmt.Errorf("%w: trace needs root, or CAP_BPF and CAP_PERFMON", err)
-		}
 		return nil, err
+	}
+
+	if err = registerTraceDevices(l, a, devices); err == nil {
+		err = l.Attach()
+	}
+	if err == nil {
+		err = l.CreateReader()
+	}
+	if err != nil {
+		return nil, errors.Join(err, l.Close())
 	}
 
 	return l, nil
 }
 
+type traceSession struct {
+	calls  *traceAggregator
+	loader *loader.Loader
+	nvidia *nvidiaTrace
+	vfio   *vfioTrace
+}
+
+func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, debug bool) (int, error) {
+	groups := []struct {
+		name    string
+		devices []discovery.Device
+		start   func(devices []discovery.Device) error
+	}{
+		{"DRM and accel", drmTraceDevices(devices, all), func(devices []discovery.Device) (err error) {
+			s.loader, err = startLoader(s.calls, devices, all, debug)
+			return err
+		}},
+		{"NVIDIA", nvidiaTraceDevices(devices), func([]discovery.Device) (err error) {
+			s.nvidia, err = startNvidiaTrace(s.calls, debug)
+			return err
+		}},
+		{"VFIO", vfioTraceDevices(devices), func(devices []discovery.Device) (err error) {
+			s.vfio, err = startVfioTrace(s.calls, devices, debug)
+			return err
+		}},
+	}
+
+	traced := make(map[string]struct{})
+	var errs []error
+
+	for _, group := range groups {
+		if len(group.devices) == 0 {
+			continue
+		}
+
+		if err := group.start(group.devices); err != nil {
+			errs = append(errs, fmt.Errorf("%s devices are not traced: %w", group.name, addPrivileges(err)))
+			continue
+		}
+
+		for _, d := range group.devices {
+			traced[d.PciAddress] = struct{}{}
+		}
+	}
+
+	switch {
+	case len(traced) > 0:
+		for _, err := range errs {
+			_, _ = fmt.Fprintln(errOut, "Warning:", err)
+		}
+		return len(traced), nil
+	case len(errs) > 0:
+		return 0, errors.Join(errs...)
+	case all:
+		return 0, errors.New("no DRM, accel, NVIDIA or VFIO devices found")
+	}
+
+	return 0, errors.New("no supported devices found, use --all to trace devices without a vendor")
+}
+
+func addPrivileges(err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w: trace needs root, or CAP_BPF and CAP_PERFMON", err)
+	}
+
+	return err
+}
+
+func (s *traceSession) run(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	events := make(chan loader.Event, traceQueueSize)
+	failed := make(chan error, 3)
+
+	var readers sync.WaitGroup
+	read := func(readEvent func() (loader.Event, error)) {
+		readers.Go(func() {
+			for {
+				event, err := readEvent()
+				if errors.Is(err, ringbuf.ErrClosed) {
+					return
+				}
+				if err != nil {
+					failed <- err
+					stop()
+					return
+				}
+				events <- event
+			}
+		})
+	}
+
+	if s.loader != nil {
+		read(s.loader.ReadEvent)
+	}
+	if s.nvidia != nil {
+		read(s.nvidia.tracer.ReadEvent)
+	}
+	readers.Go(func() {
+		<-ctx.Done()
+		s.closeReaders()
+	})
+	go func() {
+		readers.Wait()
+		close(events)
+	}()
+
+	ticker := time.NewTicker(nvidia.PollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case event, ok := <-events:
+			if ok {
+				s.calls.add(event)
+				continue
+			}
+
+			select {
+			case err := <-failed:
+				return err
+			default:
+				return s.readUsage()
+			}
+		case <-ticker.C:
+			if err := s.readUsage(); err != nil {
+				failed <- err
+				ticker.Stop()
+				stop()
+			}
+		}
+	}
+}
+
+func (s *traceSession) readUsage() error {
+	if s.nvidia != nil {
+		if err := s.nvidia.read(time.Now()); err != nil {
+			return err
+		}
+	}
+
+	if s.vfio != nil {
+		return s.vfio.read()
+	}
+
+	return nil
+}
+
+func (s *traceSession) closeReaders() {
+	if s.loader != nil {
+		_ = s.loader.CloseReader()
+	}
+	if s.nvidia != nil {
+		_ = s.nvidia.tracer.CloseReader()
+	}
+}
+
+func (s *traceSession) close() {
+	if s.vfio != nil {
+		_ = s.vfio.tracer.Close()
+	}
+	if s.nvidia != nil {
+		_ = s.nvidia.tracer.Close()
+	}
+	if s.loader != nil {
+		_ = s.loader.Close()
+	}
+}
+
+func (s *traceSession) print(w io.Writer, duration time.Duration) {
+	var tables []func()
+
+	if s.loader != nil || s.nvidia != nil {
+		tables = append(tables, func() { printTrace(w, s.calls, duration) })
+	}
+	if s.nvidia != nil {
+		if rows := s.nvidia.rows(); len(rows) > 0 {
+			tables = append(tables, func() { printGPUMemory(w, rows) })
+		}
+	}
+	if s.vfio != nil {
+		tables = append(tables, func() { printVfio(w, s.vfio.rows(), duration) })
+	}
+
+	for i, table := range tables {
+		if i > 0 {
+			_, _ = fmt.Fprintln(w)
+		}
+		table()
+	}
+
+	if s.loader != nil {
+		printLost(w, "event(s) dropped, ring buffer full", s.loader.DroppedEvents)
+	}
+	if s.nvidia != nil {
+		printLost(w, "NVIDIA event(s) lost", s.nvidia.tracer.DroppedEvents, s.nvidia.tracer.SkippedEvents)
+	}
+	if s.vfio != nil {
+		printLost(w, "VFIO event(s) lost", s.vfio.tracer.DroppedEvents, s.vfio.tracer.SkippedEvents)
+	}
+	if s.calls.unknownNode > 0 {
+		_, _ = fmt.Fprintf(w, "\n%d call(s) of unknown devices not shown\n", s.calls.unknownNode)
+	}
+}
+
+func printLost(w io.Writer, text string, counters ...func() (uint64, error)) {
+	var total uint64
+
+	for _, counter := range counters {
+		count, err := counter()
+		if err != nil {
+			log.Printf("Failed to count lost events: %v", err)
+			continue
+		}
+		total += count
+	}
+
+	if total > 0 {
+		_, _ = fmt.Fprintf(w, "\n%d %s\n", total, text)
+	}
+}
+
 var traceCmd = &cobra.Command{
 	Use:   "trace",
-	Short: "Count accelerator ioctls per process for a short time, without Kubernetes",
+	Short: "Show what each process does with accelerators for a short time, without Kubernetes",
+	Long: `trace counts the ioctls of DRM, accel and NVIDIA devices per process. It also
+shows the GPU memory of processes that use an NVIDIA GPU, and for VFIO devices
+which process uses the device, its interrupts and its DMA size.
+
+Memory is read every 500ms, the largest size is shown. It is unknown when the
+process opened the device before trace started, or ended too fast to be read.
+
+trace needs root, or CAP_BPF and CAP_PERFMON. When drm or vfio are kernel modules,
+it also needs CAP_SYS_ADMIN. It can run next to the kubeNPU agent.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validateTraceDuration(traceDuration); err != nil {
 			return err
@@ -310,71 +615,27 @@ var traceCmd = &cobra.Command{
 			return err
 		}
 
-		l, err := newTraceLoader(traceAll, traceDebug)
+		s := &traceSession{calls: newTraceAggregator(procComm)}
+		defer s.close()
+
+		traced, err := s.start(cmd.ErrOrStderr(), devices, traceAll, traceDebug)
 		if err != nil {
-			return err
-		}
-		defer func() {
-			_ = l.Close()
-		}()
-
-		a := newTraceAggregator(procComm)
-
-		registered, err := registerTraceDevices(l, a, devices, traceAll)
-		if err != nil {
-			return err
-		}
-
-		if registered == 0 {
-			if traceAll {
-				return errors.New("no DRM or accel devices found")
-			}
-			return errors.New("no supported devices found, use --all to trace devices without a vendor")
-		}
-
-		if err := l.Attach(); err != nil {
-			return err
-		}
-
-		if err := l.CreateReader(); err != nil {
 			return err
 		}
 
 		out := cmd.OutOrStdout()
-		_, _ = fmt.Fprintf(out, "tracing %d device(s) for %s, press Ctrl+C to stop early\n\n", registered, traceDuration)
+		_, _ = fmt.Fprintf(out, "tracing %d device(s) for %s, press Ctrl+C to stop early\n\n", traced, traceDuration)
 
-		sigs := make(chan os.Signal, 1)
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-		defer signal.Stop(sigs)
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
 
-		timer := time.NewTimer(traceDuration)
-		defer timer.Stop()
+		ctx, cancel := context.WithTimeout(ctx, traceDuration)
+		defer cancel()
 
-		go func() {
-			select {
-			case <-timer.C:
-			case <-sigs:
-			}
-			_ = l.CloseReader()
-		}()
-
-		for {
-			event, rerr := l.ReadEvent()
-			if errors.Is(rerr, ringbuf.ErrClosed) {
-				break
-			}
-			if rerr != nil {
-				return rerr
-			}
-			a.add(event)
+		if err = s.run(ctx); err != nil {
+			return err
 		}
-
-		printTrace(out, a, traceDuration)
-
-		dropped, derr := l.DroppedEvents()
-		if derr == nil && dropped > 0 {
-			_, _ = fmt.Fprintf(out, "\n%d event(s) dropped, ring buffer full\n", dropped)
-		}
+		s.print(out, traceDuration)
 
 		return nil
 	},

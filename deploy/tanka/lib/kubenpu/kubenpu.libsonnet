@@ -39,12 +39,15 @@
 
     hostPID: false,
 
+    sysAdmin: false,
+
     metrics: { port: 8080 },
 
     service: {
       enabled: true,
       type: 'ClusterIP',
       port: 8080,
+      nodePort: null,
       annotations: {},
     },
 
@@ -140,6 +143,9 @@
     KUBENPU_VFIO_PCI_IDS: c.config.vfioPciIds,
   },
 
+  local capabilities = std.get(std.get(c.securityContext, 'capabilities', {}), 'add', []),
+  local sysAdmin = if c.sysAdmin && !std.member(capabilities, 'SYS_ADMIN') then ['SYS_ADMIN'] else [],
+
   local mount(name, path) = { name: name, mountPath: path, readOnly: true },
   local hostVolume(name, path) = { name: name, hostPath: { path: path, type: 'Directory' } },
 
@@ -175,7 +181,8 @@
             name: 'agent',
             image: '%s:%s' % [c.image.repository, imageTag],
             imagePullPolicy: c.image.pullPolicy,
-            securityContext: (if std.member(['audit', 'enforce'], c.config.lsm) then { appArmorProfile: { type: 'Unconfined' } } else {}) + c.securityContext,
+            securityContext: (if std.member(['audit', 'enforce'], c.config.lsm) then { appArmorProfile: { type: 'Unconfined' } } else {}) + c.securityContext
+                             + (if std.length(sysAdmin) > 0 then { capabilities+: { add: capabilities + sysAdmin } } else {}),
             ports: [{ name: 'metrics', containerPort: c.metrics.port, protocol: 'TCP' }],
             env: [{ name: k, value: std.toString(env[k]) } for k in std.objectFields(env)] + [{
               name: 'NODE_NAME',
@@ -210,6 +217,7 @@
   },
 
   service: if c.service.enabled then {
+    assert c.service.nodePort == null || c.service.type != 'ClusterIP' : 'service.nodePort requires service.type NodePort or LoadBalancer',
     apiVersion: 'v1',
     kind: 'Service',
     metadata: {
@@ -219,10 +227,12 @@
     } + (if std.length(c.service.annotations) > 0 then { annotations: c.service.annotations } else {}),
     spec: {
       type: c.service.type,
-      clusterIP: 'None',
       selector: selectorLabels,
-      ports: [{ name: 'metrics', port: c.service.port, targetPort: 'metrics', protocol: 'TCP' }],
-    },
+      ports: [
+        { name: 'metrics', port: c.service.port, targetPort: 'metrics', protocol: 'TCP' }
+        + (if c.service.nodePort != null then { nodePort: c.service.nodePort } else {}),
+      ],
+    } + (if c.service.type == 'ClusterIP' then { clusterIP: 'None' } else { externalTrafficPolicy: 'Local' }),
   } else {},
 
   serviceMonitor: if c.serviceMonitor.enabled then (

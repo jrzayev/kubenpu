@@ -101,7 +101,7 @@ func startVfio(vfioDevices []statsDevice, devices map[deviceNode]deviceMeta, col
 	}
 
 	err = tracer.Seed(func(groups []openfiles.Device) ([]openfiles.Holder, error) {
-		return snapshotHolders(groups, debug)
+		return openfiles.Snapshot(groups, debug)
 	})
 	if err != nil {
 		log.Printf("vfio: devices open at start not available: %v", err)

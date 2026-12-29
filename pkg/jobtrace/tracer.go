@@ -11,6 +11,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 )
 
 const (
@@ -57,7 +58,7 @@ func NewIvpu(minor uint32, debug bool) (*Tracer, error) {
 
 func newIvpuJob(debug bool) (*Tracer, error) {
 	objs := &ivpuObjects{}
-	if err := loadIvpuObjects(objs, collectionOptions(debug)); err != nil {
+	if err := loadIvpuObjects(objs, bpfutil.LoadOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load ivpu job tracer: %w", err)
 	}
 
@@ -82,7 +83,7 @@ func newIvpuFence(minor uint32, debug bool) (*Tracer, error) {
 	}
 
 	objs := &ivpuFenceObjects{}
-	if err = spec.LoadAndAssign(objs, collectionOptions(debug)); err != nil {
+	if err = spec.LoadAndAssign(objs, bpfutil.LoadOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load ivpu fence tracer: %w", err)
 	}
 
@@ -94,7 +95,7 @@ func newIvpuFence(minor uint32, debug bool) (*Tracer, error) {
 
 func NewI915(_ uint32, debug bool) (*Tracer, error) {
 	objs := &i915Objects{}
-	if err := loadI915Objects(objs, collectionOptions(debug)); err != nil {
+	if err := loadI915Objects(objs, bpfutil.LoadOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load i915 job tracer: %w", err)
 	}
 
@@ -102,19 +103,6 @@ func NewI915(_ uint32, debug bool) (*Tracer, error) {
 		{tracepoint: fenceSignaledTracepoint, program: objs.KubenpuI915FenceSignaled},
 		{tracepoint: i915RequestTracepoint, program: objs.KubenpuI915RequestAdd},
 	})
-}
-
-func collectionOptions(debug bool) *ebpf.CollectionOptions {
-	if !debug {
-		return nil
-	}
-
-	return &ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{
-			LogLevel:     ebpf.LogLevelInstruction,
-			LogSizeStart: 64 * 1024,
-		},
-	}
 }
 
 func newTracer(objs io.Closer, events, dropped *ebpf.Map, hooks []hook) (*Tracer, error) {
@@ -190,16 +178,9 @@ func (t *Tracer) SkippedEvents() (uint64, error) {
 }
 
 func (t *Tracer) DroppedEvents() (uint64, error) {
-	var perCPU []uint64
-
-	key := uint32(0)
-	if err := t.dropped.Lookup(&key, &perCPU); err != nil {
+	total, err := bpfutil.SumPerCPU(t.dropped, 0)
+	if err != nil {
 		return 0, fmt.Errorf("read dropped job counter: %w", err)
-	}
-
-	var total uint64
-	for _, v := range perCPU {
-		total += v
 	}
 
 	return total, nil

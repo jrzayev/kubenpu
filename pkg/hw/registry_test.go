@@ -27,10 +27,6 @@ func (f *fakeVendor) AllocSizeOffsets() map[uint32]uint16 {
 	return nil
 }
 
-func (f *fakeVendor) Weight(cmd uint32, payload []byte) uint64 {
-	return 0
-}
-
 func (f *fakeVendor) DeviceStats(d discovery.Device) (Stats, error) {
 	return Stats{}, ErrNotSupported
 }

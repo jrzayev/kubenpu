@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - target:
+      kind: Service
+      name: kubenpu
+    patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: kubenpu
+      spec:
+        type: NodePort
+        clusterIP: null
+        externalTrafficPolicy: Local

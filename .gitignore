@@ -2,6 +2,7 @@
 CMakeLists.txt
 cmake-build-*/
 bin/
+dist/
 *.tgz
 .DS_Store
 ffmpeg-vaapi-test-pod.yaml

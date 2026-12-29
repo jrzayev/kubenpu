@@ -10,6 +10,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 )
@@ -82,7 +83,7 @@ func Hooks() ([]string, error) {
 func New(debug bool) (*Tracer, error) {
 	t := &Tracer{groups: make(map[openfiles.Device]groupInfo)}
 
-	err := loadBpfObjects(&t.objs, collectionOptions(debug))
+	err := loadBpfObjects(&t.objs, bpfutil.LoadOptions(debug))
 	if errors.Is(err, ebpf.ErrNotSupported) {
 		return nil, fmt.Errorf("failed to load vfio programs, vfio kernel modules must be loaded and need CAP_SYS_ADMIN: %w", err)
 	}
@@ -91,19 +92,6 @@ func New(debug bool) (*Tracer, error) {
 	}
 
 	return t, nil
-}
-
-func collectionOptions(debug bool) *ebpf.CollectionOptions {
-	if !debug {
-		return nil
-	}
-
-	return &ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{
-			LogLevel:     ebpf.LogLevelInstruction,
-			LogSizeStart: 64 * 1024,
-		},
-	}
 }
 
 func (t *Tracer) AddDevice(device discovery.Device, vendorID uint32) error {
@@ -505,16 +493,9 @@ func (t *Tracer) SkippedEvents() (uint64, error) {
 }
 
 func (t *Tracer) DroppedEvents() (uint64, error) {
-	var perCPU []uint64
-
-	key := uint32(0)
-	if err := t.objs.VfioDropped.Lookup(&key, &perCPU); err != nil {
+	total, err := bpfutil.SumPerCPU(t.objs.VfioDropped, 0)
+	if err != nil {
 		return 0, fmt.Errorf("read dropped vfio counter: %w", err)
-	}
-
-	var total uint64
-	for _, v := range perCPU {
-		total += v
 	}
 
 	return total, nil

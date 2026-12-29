@@ -12,6 +12,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 )
 
 const (
@@ -73,7 +74,7 @@ func New(policy Policy, debug bool) (*Tracer, error) {
 	}
 
 	t := &Tracer{}
-	if err = spec.LoadAndAssign(&t.objs, collectionOptions(debug)); err != nil {
+	if err = spec.LoadAndAssign(&t.objs, bpfutil.LoadOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load lsm program: %w", err)
 	}
 
@@ -109,19 +110,6 @@ func configure(spec *ebpf.CollectionSpec, policy Policy) error {
 	}
 
 	return nil
-}
-
-func collectionOptions(debug bool) *ebpf.CollectionOptions {
-	if !debug {
-		return nil
-	}
-
-	return &ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{
-			LogLevel:     ebpf.LogLevelInstruction,
-			LogSizeStart: 64 * 1024,
-		},
-	}
 }
 
 func verdict(allowed bool) uint8 {
@@ -227,16 +215,9 @@ func decodeEvent(sample []byte) (Event, error) {
 }
 
 func (t *Tracer) DroppedEvents() (uint64, error) {
-	var perCPU []uint64
-
-	key := uint32(0)
-	if err := t.objs.AccessDropped.Lookup(&key, &perCPU); err != nil {
+	total, err := bpfutil.SumPerCPU(t.objs.AccessDropped, 0)
+	if err != nil {
 		return 0, fmt.Errorf("read dropped access counter: %w", err)
-	}
-
-	var total uint64
-	for _, v := range perCPU {
-		total += v
 	}
 
 	return total, nil

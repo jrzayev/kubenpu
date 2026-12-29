@@ -83,10 +83,12 @@ func repeatHook(hookType HookType, count int) []HookType {
 }
 
 func activeHooks() ([]uint32, error) {
+	var active []uint32
+
 	for id := ebpf.MapID(0); ; {
 		next, err := ebpf.MapGetNextID(id)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return active, nil
 		}
 		if err != nil {
 			return nil, err
@@ -98,8 +100,22 @@ func activeHooks() ([]uint32, error) {
 			continue
 		}
 
-		return settings.Hooks[:], nil
+		active = mergeHooks(active, settings.Hooks[:])
 	}
+}
+
+func mergeHooks(active, hooks []uint32) []uint32 {
+	if active == nil {
+		return hooks
+	}
+
+	for i, hook := range hooks {
+		if active[i] == uint32(HookNone) || hook == uint32(HookFentry) {
+			active[i] = hook
+		}
+	}
+
+	return active
 }
 
 func readSettings(id ebpf.MapID) (*bpfNvidiaSettings, error) {

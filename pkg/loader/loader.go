@@ -14,6 +14,7 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 )
 
@@ -66,16 +67,6 @@ func newLoader(debug, traceAll bool) (*Loader, error) {
 	}
 
 	l := &Loader{}
-	var opt *ebpf.CollectionOptions
-
-	if debug {
-		opt = &ebpf.CollectionOptions{
-			Programs: ebpf.ProgramOptions{
-				LogLevel:     ebpf.LogLevelInstruction,
-				LogSizeStart: 64 * 1024,
-			},
-		}
-	}
 
 	spec, specErr := loadBpf()
 	if specErr != nil {
@@ -93,7 +84,7 @@ func newLoader(debug, traceAll bool) (*Loader, error) {
 		}
 	}
 
-	if err := spec.LoadAndAssign(&l.bpfObjects, opt); err != nil {
+	if err := spec.LoadAndAssign(&l.bpfObjects, bpfutil.LoadOptions(debug)); err != nil {
 		var verifierErr *ebpf.VerifierError
 		if errors.As(err, &verifierErr) {
 			return nil, verifierErr
@@ -296,16 +287,9 @@ func (l *Loader) SkippedEvents() (uint64, error) {
 }
 
 func (l *Loader) DroppedEvents() (uint64, error) {
-	var perCPU []uint64
-
-	key := uint32(0)
-	if err := l.bpfObjects.Dropped.Lookup(&key, &perCPU); err != nil {
+	total, err := bpfutil.SumPerCPU(l.bpfObjects.Dropped, 0)
+	if err != nil {
 		return 0, fmt.Errorf("read dropped counter: %w", err)
-	}
-
-	var total uint64
-	for _, v := range perCPU {
-		total += v
 	}
 
 	return total, nil

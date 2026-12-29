@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"unsafe"
 
@@ -231,6 +232,66 @@ func TestMemoryState(t *testing.T) {
 	}
 }
 
+func TestAllocated(t *testing.T) {
+	first, second := AllocationID{Object: 1}, AllocationID{Object: 2}
+	a, b, c, d := Process{TGID: 1}, Process{TGID: 2}, Process{TGID: 3}, Process{TGID: 4}
+
+	memory := Memory{
+		Processes: map[Process]Unknown{a: Known, b: Known, c: UnknownCallLost, d: Known},
+		Allocations: []Allocation{
+			{ID: first, Process: a, Bytes: 100},
+			{ID: second, Process: a, Bytes: 10},
+			{ID: first, Process: b, Bytes: 100},
+			{ID: first, Process: c, Bytes: 100},
+			{ID: first, Process: Process{TGID: 9}, Bytes: 100},
+		},
+	}
+
+	tests := []struct {
+		name  string
+		owner func(process Process) (string, bool)
+		want  map[string]uint64
+	}{
+		{
+			"one owner for each process",
+			func(process Process) (string, bool) { return strconv.Itoa(int(process.TGID)), true },
+			map[string]uint64{"1": 110, "2": 100, "4": 0},
+		},
+		{
+			"shared memory counted once",
+			func(process Process) (string, bool) { return "pod", process == a || process == b },
+			map[string]uint64{"pod": 110},
+		},
+		{
+			"unknown process",
+			func(process Process) (string, bool) { return "pod", process == a || process == c },
+			map[string]uint64{},
+		},
+		{
+			"no owner",
+			func(Process) (string, bool) { return "", false },
+			map[string]uint64{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Allocated(memory, tt.owner); !maps.Equal(got, tt.want) {
+				t.Errorf("Allocated() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestKprobeOnly(t *testing.T) {
+	tracer := &Tracer{opts: Options{KprobeOnly: true}}
+
+	set, reason, err := tracer.attachFentry(&tracedModule{module: modules[0]})
+	if set != nil || reason == "" || err != nil {
+		t.Errorf("attachFentry() = %v, %q, %v, want no hooks and a reason", set, reason, err)
+	}
+}
+
 func TestUnknownString(t *testing.T) {
 	seen := make(map[string]Unknown)
 
@@ -426,5 +487,30 @@ func TestCounters(t *testing.T) {
 		if got, rerr := read(); rerr != nil || got != want {
 			t.Errorf("%s = %d, %v, want %d", name, got, rerr, want)
 		}
+	}
+}
+
+func TestMergeHooks(t *testing.T) {
+	none, fentry, kprobe := uint32(HookNone), uint32(HookFentry), uint32(HookKprobe)
+
+	tests := []struct {
+		name   string
+		active []uint32
+		hooks  []uint32
+		want   []uint32
+	}{
+		{"first tracer", nil, []uint32{kprobe, none}, []uint32{kprobe, none}},
+		{"agent after trace", []uint32{kprobe, kprobe}, []uint32{fentry, none}, []uint32{fentry, kprobe}},
+		{"trace after agent", []uint32{fentry, none}, []uint32{kprobe, kprobe}, []uint32{fentry, kprobe}},
+		{"both use kprobes", []uint32{kprobe, kprobe}, []uint32{kprobe, kprobe}, []uint32{kprobe, kprobe}},
+		{"idle tracer", []uint32{fentry, kprobe}, []uint32{none, none}, []uint32{fentry, kprobe}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mergeHooks(tt.active, tt.hooks); !slices.Equal(got, tt.want) {
+				t.Errorf("mergeHooks() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

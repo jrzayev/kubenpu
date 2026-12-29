@@ -1,11 +1,6 @@
 package main
 
-import (
-	"errors"
-	"os"
-
-	"github.com/jrzayev/kubenpu/pkg/openfiles"
-)
+import "github.com/jrzayev/kubenpu/pkg/openfiles"
 
 type holderKey struct {
 	tgid   uint32
@@ -22,20 +17,12 @@ func snapshotOpenDevices(devices map[deviceNode]deviceMeta, debug bool) ([]openf
 		nodes = append(nodes, openfiles.Device{Major: node.major, Minor: node.minor})
 	}
 
-	holders, err := snapshotHolders(nodes, debug)
+	holders, err := openfiles.Snapshot(nodes, debug)
 	if err != nil {
 		return nil, err
 	}
 
 	return uniqueHolders(holders, devices), nil
-}
-
-func snapshotHolders(nodes []openfiles.Device, debug bool) ([]openfiles.Holder, error) {
-	if os.Getpid() == 1 {
-		return nil, errors.New("host PID namespace required, set hostPID")
-	}
-
-	return openfiles.Snapshot(nodes, debug)
 }
 
 func uniqueHolders(holders []openfiles.Holder, devices map[deviceNode]deviceMeta) []openfiles.Holder {

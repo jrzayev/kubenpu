@@ -39,7 +39,7 @@ spec:
           image: {{ include "kubenpu.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- include "kubenpu.securityContext" . | nindent 12 }}
             {{- if and (ne (include "kubenpu.lsmMode" .) "off") (not (hasKey .Values.securityContext "appArmorProfile")) }}
             appArmorProfile:
               type: Unconfined

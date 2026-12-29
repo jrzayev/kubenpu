@@ -47,6 +47,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if ne (toString .Values.mountDri) "false" -}}true{{- end -}}
 {{- end -}}
 
+{{- define "kubenpu.securityContext" -}}
+{{- $context := deepCopy (default dict .Values.securityContext) -}}
+{{- if .Values.sysAdmin -}}
+{{- $capabilities := default dict $context.capabilities -}}
+{{- $_ := set $capabilities "add" (append (default list $capabilities.add) "SYS_ADMIN" | uniq) -}}
+{{- $_ := set $context "capabilities" $capabilities -}}
+{{- end -}}
+{{- toYaml $context -}}
+{{- end -}}
+
 {{- define "kubenpu.lsmMode" -}}
 {{- .Values.config.lsm | default "off" -}}
 {{- end -}}

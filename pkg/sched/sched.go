@@ -13,6 +13,7 @@ import (
 	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -110,18 +111,8 @@ func New(opts Options) (*Scheduler, error) {
 		return nil, fmt.Errorf("failed to set hint TTL: %w", err)
 	}
 
-	var copts *ebpf.CollectionOptions
-	if opts.Debug {
-		copts = &ebpf.CollectionOptions{
-			Programs: ebpf.ProgramOptions{
-				LogLevel:     ebpf.LogLevelInstruction,
-				LogSizeStart: 64 * 1024,
-			},
-		}
-	}
-
 	s := &Scheduler{}
-	if err := spec.LoadAndAssign(&s.objs, copts); err != nil {
+	if err := spec.LoadAndAssign(&s.objs, bpfutil.LoadOptions(opts.Debug)); err != nil {
 		var verifierErr *ebpf.VerifierError
 		if errors.As(err, &verifierErr) {
 			return nil, verifierErr
@@ -247,16 +238,9 @@ func (s *Scheduler) Stats() (map[string]uint64, error) {
 
 	stats := make(map[string]uint64, len(statNames))
 	for idx, name := range statNames {
-		key := uint32(idx)
-
-		var perCPU []uint64
-		if err := s.objs.SchedStats.Lookup(&key, &perCPU); err != nil {
+		total, err := bpfutil.SumPerCPU(s.objs.SchedStats, uint32(idx))
+		if err != nil {
 			return nil, fmt.Errorf("failed to read sched_ext stat %s: %w", name, err)
-		}
-
-		var total uint64
-		for _, v := range perCPU {
-			total += v
 		}
 		stats[name] = total
 	}

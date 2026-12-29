@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,19 +89,23 @@ func TestTraceAggregator(t *testing.T) {
 func TestIoctlLabel(t *testing.T) {
 	tests := []struct {
 		nr   uint32
+		drm  bool
 		want string
 	}{
-		{0x44, "0x44"},
-		{0x40, "0x40"},
-		{0x9f, "0x9f"},
-		{0xa0, "0xa0 (core)"},
-		{0xca, "0xca (core)"},
-		{0x09, "0x9 (core)"},
+		{0x44, true, "0x44"},
+		{0x40, true, "0x40"},
+		{0x9f, true, "0x9f"},
+		{0xa0, true, "0xa0 (core)"},
+		{0xca, true, "0xca (core)"},
+		{0x09, true, "0x9 (core)"},
+		{0x2b, false, "0x2b"},
+		{0xd3, false, "0xd3"},
+		{0x30000001, false, "0x30000001"},
 	}
 
 	for _, tt := range tests {
-		if got := ioctlLabel(tt.nr); got != tt.want {
-			t.Errorf("ioctlLabel(%#x) = %q, want %q", tt.nr, got, tt.want)
+		if got := ioctlLabel(tt.nr, tt.drm); got != tt.want {
+			t.Errorf("ioctlLabel(%#x, %v) = %q, want %q", tt.nr, tt.drm, got, tt.want)
 		}
 	}
 }
@@ -204,29 +209,114 @@ func TestTraceCommandFlags(t *testing.T) {
 	}
 }
 
-func TestRegisterTraceDevicesSkipsNvidia(t *testing.T) {
-	devices := []discovery.Device{{DriverName: "nvidia", PciAddress: "0000:65:00.0", Nodes: []discovery.Node{{Major: 195}}}}
-	a := newTraceAggregator(procComm)
+func TestDrmTraceDevices(t *testing.T) {
+	nvidiaNodes := []discovery.Node{{Major: discovery.NvidiaMajor}}
+	devices := []discovery.Device{
+		{DriverName: "i915", PciAddress: "0000:00:02.0", Nodes: []discovery.Node{{Major: driMajor, Minor: 128}}},
+		{DriverName: "ast", PciAddress: "0000:00:03.0", Nodes: []discovery.Node{{Major: driMajor}}},
+		{DriverName: "vfio-pci", PciID: "1ae0:0063", PciAddress: "0000:00:04.0", Nodes: []discovery.Node{{Major: 240}}},
+		{DriverName: "nvidia", PciAddress: "0000:65:00.0", Nodes: nvidiaNodes},
+		{DriverName: "nvidia", PciAddress: "0000:66:00.0", Nodes: append(nvidiaNodes, discovery.Node{Major: driMajor, Minor: 129})},
+	}
 
-	registered, err := registerTraceDevices(nil, a, devices, false)
-	if err != nil || registered != 0 || len(a.nodes) != 0 {
-		t.Errorf("registerTraceDevices() = %d, %v with %d nodes, want 0, nil without nodes", registered, err, len(a.nodes))
+	tests := map[bool][]string{
+		false: {"0000:00:02.0"},
+		true:  {"0000:00:02.0", "0000:00:03.0", "0000:66:00.0"},
+	}
+
+	for all, want := range tests {
+		var got []string
+		for _, d := range drmTraceDevices(devices, all) {
+			got = append(got, d.PciAddress)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("drmTraceDevices(all=%v) = %v, want %v", all, got, want)
+		}
 	}
 }
 
-func TestRegisterTraceDevicesSkipsVfio(t *testing.T) {
-	devices := []discovery.Device{
-		{DriverName: "vfio-pci", PciID: "1ae0:0063", PciAddress: "0000:00:04.0", Nodes: []discovery.Node{{Major: 240}}},
-		{DriverName: "vfio-pci", PciID: "8086:5917", PciAddress: "0000:00:05.0", Nodes: []discovery.Node{{Major: 240, Minor: 1}}},
+func TestTraceWithoutDevices(t *testing.T) {
+	tests := map[bool]string{
+		false: "no supported devices found, use --all to trace devices without a vendor",
+		true:  "no DRM, accel, NVIDIA or VFIO devices found",
 	}
 
-	for _, all := range []bool{false, true} {
-		a := newTraceAggregator(procComm)
+	for all, want := range tests {
+		var warnings bytes.Buffer
 
-		registered, err := registerTraceDevices(nil, a, devices, all)
-		if err != nil || registered != 0 || len(a.nodes) != 0 {
-			t.Errorf("registerTraceDevices(all=%v) = %d, %v with %d nodes, want 0, nil without nodes",
-				all, registered, err, len(a.nodes))
+		s := &traceSession{calls: newTraceAggregator(procComm)}
+		if _, err := s.start(&warnings, nil, all, false); err == nil || err.Error() != want {
+			t.Errorf("start(all=%v) error = %v, want %s", all, err, want)
 		}
+		if warnings.Len() > 0 {
+			t.Errorf("start(all=%v) printed %q, want nothing", all, warnings.String())
+		}
+	}
+}
+
+func TestMemorySize(t *testing.T) {
+	tests := []struct {
+		name string
+		size memorySize
+		want string
+	}{
+		{"never read", memorySize{}, "unknown"},
+		{"unknown", memorySize{held: true}, "unknown"},
+		{"nothing allocated", memorySize{known: true, held: true}, "0"},
+		{"allocated", memorySize{bytes: 4096, known: true, held: true}, "4096"},
+		{"ended", memorySize{bytes: 4096, known: true}, "4096"},
+		{"ended before a size was read", memorySize{known: true}, "unknown"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.size.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProcessMemoryUpdate(t *testing.T) {
+	memory := make(processMemory)
+
+	steps := []struct {
+		current map[uint32]memorySize
+		want    string
+	}{
+		{map[uint32]memorySize{7: {bytes: 100, known: true}}, "100"},
+		{map[uint32]memorySize{7: {bytes: 300, known: true}}, "300"},
+		{map[uint32]memorySize{7: {bytes: 200, known: true}}, "300"},
+		{map[uint32]memorySize{7: {}}, "unknown"},
+		{map[uint32]memorySize{7: {bytes: 50, known: true}}, "50"},
+		{nil, "50"},
+	}
+
+	for i, step := range steps {
+		memory.update(step.current)
+		if got := memory[7].String(); got != step.want {
+			t.Errorf("step %d: memory = %s, want %s", i, got, step.want)
+		}
+	}
+
+	if memory[7].held {
+		t.Error("process holds memory after it ended")
+	}
+}
+
+func TestPrintLost(t *testing.T) {
+	counter := func(count uint64) func() (uint64, error) {
+		return func() (uint64, error) { return count, nil }
+	}
+
+	var buf bytes.Buffer
+	printLost(&buf, "event(s) lost", counter(0), counter(0))
+	if buf.Len() > 0 {
+		t.Errorf("printLost() = %q, want nothing", buf.String())
+	}
+
+	printLost(&buf, "event(s) lost", counter(2), counter(3))
+	if want := "\n5 event(s) lost\n"; buf.String() != want {
+		t.Errorf("printLost() = %q, want %q", buf.String(), want)
 	}
 }

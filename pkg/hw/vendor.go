@@ -24,6 +24,5 @@ type Vendor interface {
 	Match(d discovery.Device) bool
 	Ioctls() map[uint32]Kind
 	AllocSizeOffsets() map[uint32]uint16
-	Weight(cmd uint32, payload []byte) uint64
 	DeviceStats(d discovery.Device) (Stats, error)
 }

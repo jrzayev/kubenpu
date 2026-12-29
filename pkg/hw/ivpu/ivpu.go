@@ -23,10 +23,6 @@ func (v *Vendor) Match(d discovery.Device) bool {
 	return d.DriverName == "intel_vpu"
 }
 
-func (v *Vendor) Weight(cmd uint32, payload []byte) uint64 {
-	return 0
-}
-
 func (v *Vendor) DeviceStats(d discovery.Device) (hw.Stats, error) {
 	busyUs, hasBusy, err := hw.ReadUintAttr(d.SysfsPath, "npu_busy_time_us")
 	if err != nil {

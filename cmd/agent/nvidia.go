@@ -196,7 +196,7 @@ func (d *nvidiaDevices) snapshot(debug bool) ([]openfiles.Holder, error) {
 	}
 	d.mu.RUnlock()
 
-	return snapshotHolders(nodes, debug)
+	return openfiles.Snapshot(nodes, debug)
 }
 
 func startNvidia(devices *nvidiaDevices, modulePath string, collector *metrics.Collector,
@@ -351,30 +351,14 @@ func (r *nvidiaReader) logUnknown(processes map[nvidia.Process]nvidia.Unknown,
 }
 
 func sumGPUMemory(memory nvidia.Memory, containers map[nvidia.Process]metrics.Container) map[metrics.GPUMemoryTarget]uint64 {
-	allocations := make(map[metrics.Container]map[nvidia.AllocationID]uint64)
-	for _, container := range containers {
-		allocations[container] = make(map[nvidia.AllocationID]uint64)
-	}
+	sizes := nvidia.Allocated(memory, func(process nvidia.Process) (metrics.Container, bool) {
+		container, ok := containers[process]
+		return container, ok
+	})
 
-	for _, allocation := range memory.Allocations {
-		if container, ok := containers[allocation.Process]; ok {
-			allocations[container][allocation.ID] = allocation.Bytes
-		}
-	}
-
-	for process, container := range containers {
-		if memory.Processes[process] != nvidia.Known {
-			delete(allocations, container)
-		}
-	}
-
-	allocated := make(map[metrics.GPUMemoryTarget]uint64, len(allocations))
-	for container, sizes := range allocations {
-		var total uint64
-		for _, size := range sizes {
-			total += size
-		}
-		allocated[metrics.GPUMemoryTarget{Container: container, Vendor: nvidiaVendor}] = total
+	allocated := make(map[metrics.GPUMemoryTarget]uint64, len(sizes))
+	for container, size := range sizes {
+		allocated[metrics.GPUMemoryTarget{Container: container, Vendor: nvidiaVendor}] = size
 	}
 
 	return allocated

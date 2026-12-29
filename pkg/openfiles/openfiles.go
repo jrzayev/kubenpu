@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
-	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 )
 
 type Device struct {
@@ -25,18 +26,12 @@ type Holder struct {
 }
 
 func Snapshot(devices []Device, debug bool) (holders []Holder, err error) {
-	var opts *ebpf.CollectionOptions
-	if debug {
-		opts = &ebpf.CollectionOptions{
-			Programs: ebpf.ProgramOptions{
-				LogLevel:     ebpf.LogLevelInstruction,
-				LogSizeStart: 64 * 1024,
-			},
-		}
+	if os.Getpid() == 1 {
+		return nil, errors.New("host PID namespace required, set hostPID")
 	}
 
 	var objs bpfObjects
-	if err = loadBpfObjects(&objs, opts); err != nil {
+	if err = loadBpfObjects(&objs, bpfutil.LoadOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load open files iterator: %w", err)
 	}
 	defer func() {

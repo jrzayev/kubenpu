@@ -10,17 +10,30 @@ VERSION := $(shell tr -d '[:space:]' < VERSION)
 GOOS := linux
 GOARCH := amd64
 
-.PHONY: build build-agent build-kubenpuctl generate test clean vet verify set-version check-version
+GO_BUILD := CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath \
+	-ldflags "-X github.com/jrzayev/kubenpu/pkg/config.Version=$(VERSION)"
+
+DIST := dist
+DIST_AGENT := kubenpu-agent-$(GOOS)-$(GOARCH)
+DIST_KUBENPUCTL := kubenpuctl-$(GOOS)-$(GOARCH)
+
+.PHONY: build build-agent build-kubenpuctl release-files generate test clean vet fmt verify check-manifests set-version check-version
 
 build: build-agent build-kubenpuctl
 
 build-agent:
 	mkdir -p bin
-	GOOS=$(GOOS) GOARCH=$(GOARCH) go build -o $(BINARY) $(CMD)
+	$(GO_BUILD) -o $(BINARY) $(CMD)
 
 build-kubenpuctl:
 	mkdir -p bin
-	GOOS=$(GOOS) GOARCH=$(GOARCH) go build -o $(BINARY_KUBENPUCTL) $(CMD_KUBENPUCTL)
+	$(GO_BUILD) -o $(BINARY_KUBENPUCTL) $(CMD_KUBENPUCTL)
+
+release-files: build
+	mkdir -p $(DIST)
+	cp $(BINARY) $(DIST)/$(DIST_AGENT)
+	cp $(BINARY_KUBENPUCTL) $(DIST)/$(DIST_KUBENPUCTL)
+	cd $(DIST) && sha256sum $(DIST_AGENT) $(DIST_KUBENPUCTL) > SHA256SUMS
 
 generate:
 	go generate ./...
@@ -35,11 +48,14 @@ fmt:
 	GOOS=$(GOOS) GOARCH=$(GOARCH) go fmt ./...
 
 clean:
-	rm -rf bin
+	rm -rf bin $(DIST)
 
 verify:
 	bpftool prog load pkg/loader/bpf_x86_bpfel.o /sys/fs/bpf/agent_test
 	rm /sys/fs/bpf/agent_test
+
+check-manifests:
+	hack/manifests/check.sh
 
 
 CHART := deploy/helm/Chart.yaml

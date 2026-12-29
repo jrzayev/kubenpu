@@ -71,6 +71,41 @@ func (u Unknown) String() string {
 	return "one of its calls was lost"
 }
 
+func Allocated[O comparable](memory Memory, owner func(process Process) (O, bool)) map[O]uint64 {
+	allocations := make(map[O]map[AllocationID]uint64)
+	for process := range memory.Processes {
+		if o, ok := owner(process); ok {
+			allocations[o] = make(map[AllocationID]uint64)
+		}
+	}
+
+	for _, allocation := range memory.Allocations {
+		if _, ok := memory.Processes[allocation.Process]; !ok {
+			continue
+		}
+		if o, ok := owner(allocation.Process); ok {
+			allocations[o][allocation.ID] = allocation.Bytes
+		}
+	}
+
+	for process, reason := range memory.Processes {
+		if o, ok := owner(process); ok && reason != Known {
+			delete(allocations, o)
+		}
+	}
+
+	allocated := make(map[O]uint64, len(allocations))
+	for o, sizes := range allocations {
+		var total uint64
+		for _, size := range sizes {
+			total += size
+		}
+		allocated[o] = total
+	}
+
+	return allocated
+}
+
 func readMap[K comparable, V any](m *ebpf.Map) (map[K]V, error) {
 	entries := make(map[K]V)
 	keys := make([]K, readBatchSize)

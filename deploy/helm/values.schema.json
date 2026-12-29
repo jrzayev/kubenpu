@@ -1,0 +1,287 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "KubeNPU",
+  "type": "object",
+  "definitions": {
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "strings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "quantities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": ["string", "number"]
+      }
+    },
+    "probe": {
+      "type": "object",
+      "properties": {
+        "initialDelaySeconds": {
+          "type": "integer"
+        },
+        "periodSeconds": {
+          "type": "integer"
+        },
+        "timeoutSeconds": {
+          "type": "integer"
+        },
+        "failureThreshold": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "$ref": "#/definitions/objects"
+    },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "debug": {
+          "type": "integer"
+        },
+        "intervalSeconds": {
+          "type": "integer"
+        },
+        "criTimeoutSeconds": {
+          "type": "integer"
+        },
+        "shutdownTimeoutSeconds": {
+          "type": "integer"
+        },
+        "cacheTTLSeconds": {
+          "type": "integer"
+        },
+        "queueSize": {
+          "type": "integer"
+        },
+        "driPath": {
+          "type": "string"
+        },
+        "accelPath": {
+          "type": "string"
+        },
+        "sysfsDriPath": {
+          "type": "string"
+        },
+        "sysfsAccelPath": {
+          "type": "string"
+        },
+        "cgroupRootPath": {
+          "type": "string"
+        },
+        "criSocketPath": {
+          "type": "string"
+        },
+        "schedExt": {
+          "type": "integer"
+        },
+        "schedHintTTLSeconds": {
+          "type": "integer"
+        },
+        "lsm": {
+          "enum": ["off", "audit", "enforce", "", false]
+        },
+        "lsmAllowNamespaces": {
+          "type": "string"
+        },
+        "lsmDenyNamespaces": {
+          "type": "string"
+        },
+        "vfioPciIds": {
+          "type": "string"
+        }
+      }
+    },
+    "mountDri": {
+      "type": "boolean"
+    },
+    "mountAccel": {
+      "type": "boolean"
+    },
+    "hostPID": {
+      "type": "boolean"
+    },
+    "sysAdmin": {
+      "type": "boolean"
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "$ref": "#/definitions/port"
+        }
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "type": {
+          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+        },
+        "port": {
+          "$ref": "#/definitions/port"
+        },
+        "nodePort": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "annotations": {
+          "$ref": "#/definitions/strings"
+        }
+      }
+    },
+    "serviceMonitor": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "scrapeTimeout": {
+          "type": "string"
+        },
+        "labels": {
+          "$ref": "#/definitions/strings"
+        },
+        "relabelings": {
+          "$ref": "#/definitions/objects"
+        },
+        "metricRelabelings": {
+          "$ref": "#/definitions/objects"
+        }
+      }
+    },
+    "securityContext": {
+      "type": "object",
+      "properties": {
+        "runAsUser": {
+          "type": "integer"
+        },
+        "runAsNonRoot": {
+          "type": "boolean"
+        },
+        "allowPrivilegeEscalation": {
+          "type": "boolean"
+        },
+        "readOnlyRootFilesystem": {
+          "type": "boolean"
+        },
+        "privileged": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "drop": {
+              "$ref": "#/definitions/names"
+            },
+            "add": {
+              "$ref": "#/definitions/names"
+            }
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "$ref": "#/definitions/quantities"
+        },
+        "limits": {
+          "$ref": "#/definitions/quantities"
+        }
+      }
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "integer"
+    },
+    "livenessProbe": {
+      "$ref": "#/definitions/probe"
+    },
+    "readinessProbe": {
+      "$ref": "#/definitions/probe"
+    },
+    "updateStrategy": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": ["RollingUpdate", "OnDelete"]
+        },
+        "rollingUpdate": {
+          "type": "object",
+          "properties": {
+            "maxUnavailable": {
+              "type": ["integer", "string"]
+            }
+          }
+        }
+      }
+    },
+    "priorityClassName": {
+      "type": "string"
+    },
+    "nodeSelector": {
+      "$ref": "#/definitions/strings"
+    },
+    "tolerations": {
+      "$ref": "#/definitions/objects"
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "podAnnotations": {
+      "$ref": "#/definitions/strings"
+    },
+    "podLabels": {
+      "$ref": "#/definitions/strings"
+    }
+  }
+}

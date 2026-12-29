@@ -14,6 +14,8 @@ import (
 
 const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
 
+var Version = "0.0.1"
+
 type Config struct {
 	Host            string
 	Port            int
@@ -66,7 +68,7 @@ func Load() Config {
 		CriSocketPath:   getEnv("KUBENPU_CRI_SOCKET_PATH", "/run/k3s/containerd/containerd.sock"),
 		Interval:        getEnvTimeDuration("KUBENPU_INTERVAL", 5*time.Second),
 		Debug:           getEnvInt("KUBENPU_DEBUG", 0) != 0,
-		AppVersion:      getEnv("KUBENPU_APP_VERSION", "0.0.1"),
+		AppVersion:      getEnv("KUBENPU_APP_VERSION", Version),
 		ShutdownTimeout: getEnvTimeDuration("KUBENPU_SHUTDOWN_TIMEOUT", 5*time.Second),
 		CriTimeout:      getEnvTimeDuration("KUBENPU_CRI_TIMEOUT", 5*time.Second),
 		CacheTTL:        getEnvTimeDuration("KUBENPU_CACHE_TTL", 60*time.Second),
