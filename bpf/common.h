@@ -58,4 +58,14 @@ struct open_file {
   __u32  _pad;
 };
 
+struct access_event {
+  __u64  cgroup_id;
+  __u64  pod_cgroup_id;
+  __u32  tgid;
+  __u32  major;
+  __u32  minor;
+  __u8   known;
+  __u8   _pad[3];
+};
+
 #endif // KUBENPU_COMMON_H

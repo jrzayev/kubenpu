@@ -74,6 +74,12 @@ spec:
               value: "0"
             - name: KUBENPU_SCHED_HINT_TTL
               value: "30"
+            - name: KUBENPU_LSM
+              value: "off"
+            - name: KUBENPU_LSM_ALLOW_NAMESPACES
+              value: ""
+            - name: KUBENPU_LSM_DENY_NAMESPACES
+              value: ""
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

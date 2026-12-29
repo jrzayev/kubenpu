@@ -2,8 +2,11 @@ package podmap
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -118,5 +121,99 @@ func TestPruneCache(t *testing.T) {
 
 	if _, ok := p.cache[missingCgroup]; ok {
 		t.Errorf("pruneCache() kept entry for a cgroup that is not indexed")
+	}
+}
+
+func TestFindPodCgroups(t *testing.T) {
+	const uid = "0a1b2c3d-1111-2222-3333-444455556666"
+	const systemdUID = "0a1b2c3d_1111_2222_3333_444455556666"
+
+	tests := []struct {
+		name     string
+		kubepods string
+		pod      string
+	}{
+		{"systemd guaranteed", "kubepods.slice", "kubepods-pod" + systemdUID + ".slice"},
+		{"systemd burstable", "kubepods.slice", "kubepods-burstable.slice/kubepods-burstable-pod" + systemdUID + ".slice"},
+		{"cgroupfs guaranteed", "kubepods", "pod" + uid},
+		{"cgroupfs besteffort", "kubepods", "besteffort/pod" + uid},
+		{"nested", "docker/abc/kubepods", "burstable/pod" + uid},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			kubepods := filepath.Join(root, tt.kubepods)
+			pod := filepath.Join(kubepods, tt.pod)
+
+			for _, dir := range []string{filepath.Join(pod, "cri-containerd-abc.scope"), filepath.Join(root, "system.slice")} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatalf("MkdirAll() error = %v", err)
+				}
+			}
+
+			got, err := FindPodCgroups(root)
+			if err != nil {
+				t.Fatalf("FindPodCgroups() error = %v", err)
+			}
+
+			if want := []uint64{dirInode(t, kubepods)}; !slices.Equal(got.Kubepods, want) {
+				t.Errorf("Kubepods = %v, want %v", got.Kubepods, want)
+			}
+			if want := []uint64{dirInode(t, pod)}; len(got.Pods) != 1 || !slices.Equal(got.Pods[uid], want) {
+				t.Errorf("Pods = %v, want %s: %v", got.Pods, uid, want)
+			}
+		})
+	}
+
+	if _, err := FindPodCgroups(t.TempDir()); !errors.Is(err, ErrNoKubepods) {
+		t.Errorf("FindPodCgroups(no kubepods) error = %v, want ErrNoKubepods", err)
+	}
+}
+
+func TestFindPodCgroupsPopulated(t *testing.T) {
+	root := t.TempDir()
+	pod := filepath.Join(root, "kubepods", "poduid")
+	if err := os.MkdirAll(pod, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+
+	for _, events := range []string{"", "populated 0\nfrozen 0\n", "populated 1\nfrozen 0\n"} {
+		if events != "" {
+			if err := os.WriteFile(filepath.Join(pod, "cgroup.events"), []byte(events), 0o644); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+		}
+
+		got, err := FindPodCgroups(root)
+		if err != nil {
+			t.Fatalf("FindPodCgroups() error = %v", err)
+		}
+		if want := strings.HasPrefix(events, "populated 1"); got.Populated["uid"] != want {
+			t.Errorf("Populated with cgroup.events %q = %v, want %v", events, got.Populated["uid"], want)
+		}
+	}
+}
+
+func TestFindPodCgroupsUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every directory")
+	}
+
+	root := t.TempDir()
+	burstable := filepath.Join(root, "kubepods", "burstable")
+	if err := os.MkdirAll(filepath.Join(burstable, "poduid"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+
+	if err := os.Chmod(burstable, 0); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(burstable, 0o755)
+	})
+
+	if _, err := FindPodCgroups(root); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("FindPodCgroups() with an unreadable directory error = %v, want ErrPermission", err)
 	}
 }

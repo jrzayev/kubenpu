@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -12,10 +14,19 @@ import (
 
 var ErrNotPod = errors.New("cgroup is not a kubernetes pod")
 var ErrNotIndexed = errors.New("cgroup not found in index")
+var ErrNoKubepods = errors.New("kubepods cgroup not found")
+
+var kubepodsNames = []string{"kubepods.slice", "kubepods"}
 
 type ToIDs struct {
 	PodUID      string
 	ContainerID string
+}
+
+type PodCgroups struct {
+	Kubepods  []uint64
+	Pods      map[string][]uint64
+	Populated map[string]bool
 }
 
 type Index struct {
@@ -185,4 +196,111 @@ func isHex(s string) bool {
 	}
 
 	return true
+}
+
+func FindPodCgroups(root string) (PodCgroups, error) {
+	paths, err := kubepodsPaths(root)
+	if err != nil {
+		return PodCgroups{}, err
+	}
+
+	cgroups := PodCgroups{Pods: make(map[string][]uint64), Populated: make(map[string]bool)}
+
+	for _, path := range paths {
+		if err = cgroups.scan(path); err != nil {
+			return PodCgroups{}, fmt.Errorf("scan kubepods cgroup %q: %w", path, err)
+		}
+	}
+
+	return cgroups, nil
+}
+
+func kubepodsPaths(root string) ([]string, error) {
+	var paths []string
+
+	for _, name := range kubepodsNames {
+		path := filepath.Join(root, name)
+
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stat kubepods cgroup: %w", err)
+		}
+		if info.IsDir() {
+			paths = append(paths, path)
+		}
+	}
+
+	if len(paths) > 0 {
+		return paths, nil
+	}
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || !slices.Contains(kubepodsNames, d.Name()) {
+			return nil
+		}
+
+		paths = append(paths, path)
+		return filepath.SkipDir
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find kubepods cgroup: %w", err)
+	}
+
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("%w in %q", ErrNoKubepods, root)
+	}
+
+	return paths, nil
+}
+
+func (c *PodCgroups) scan(kubepods string) error {
+	return filepath.WalkDir(kubepods, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path != kubepods && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+
+		if !d.IsDir() {
+			return nil
+		}
+
+		podUID, isPod := podUIDFromPart(d.Name())
+		if !isPod && path != kubepods {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			if path != kubepods && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("inode of %q is not available", path)
+		}
+
+		if path == kubepods {
+			c.Kubepods = append(c.Kubepods, stat.Ino)
+			return nil
+		}
+
+		c.Pods[podUID] = append(c.Pods[podUID], stat.Ino)
+		if isPopulated(path) {
+			c.Populated[podUID] = true
+		}
+		return filepath.SkipDir
+	})
+}
+
+func isPopulated(cgroup string) bool {
+	events, err := os.ReadFile(filepath.Join(cgroup, "cgroup.events"))
+	return err == nil && strings.Contains(string(events), "populated 1")
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
+	"github.com/jrzayev/kubenpu/pkg/lsm"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
@@ -65,6 +67,7 @@ var checkCmd = &cobra.Command{
 			checkBTF(btfPath),
 			checkDrmIoctl(),
 			checkBPFFeatures(root),
+			checkBPFLSM(lsm.ActiveFile),
 			checkPrivileges(root),
 		}
 
@@ -222,6 +225,23 @@ func checkBPFFeatures(root bool) checkResult {
 
 	r.Status = statusOK
 	r.Detail = "fentry, ring buffer and bpf_ktime_get_tai_ns supported"
+	return r
+}
+
+func checkBPFLSM(path string) checkResult {
+	r := checkResult{Name: "bpf lsm"}
+
+	if err := lsm.CheckActive(path); err != nil {
+		r.Status = statusWarn
+		r.Detail = err.Error()
+		if !errors.Is(err, lsm.ErrNotActive) {
+			r.Detail += ", access control needs bpf in the lsm= boot parameter"
+		}
+		return r
+	}
+
+	r.Status = statusOK
+	r.Detail = "bpf is an active LSM"
 	return r
 }
 

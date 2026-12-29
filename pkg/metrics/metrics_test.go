@@ -87,6 +87,7 @@ func TestNewCollectorInitialState(t *testing.T) {
 	assertNoMetric(t, got, "kubenpu_job_inflight_seconds_total")
 	assertNoMetric(t, got, "kubenpu_device_")
 	assertNoMetric(t, got, "kubenpu_sched_ext")
+	assertNoMetric(t, got, "kubenpu_access_")
 	assertNoMetric(t, got, "kubenpu_events_dropped_total{reason="+ReasonRingbufFull+"}")
 }
 
@@ -191,6 +192,30 @@ func TestCgroupIndexRebuildsSource(t *testing.T) {
 	assertMetric(t, gather(t, c), "kubenpu_cgroup_index_rebuilds_total{}", 3)
 }
 
+func TestAccessPolicy(t *testing.T) {
+	const denied = "kubenpu_access_denied_total{container=app,device=0000:00:02.0,mode=enforce,namespace=default,pod=pod-a,vendor=i915}"
+
+	c := NewCollector()
+	c.SetAccessPolicyMode("enforce")
+
+	got := gather(t, c)
+	assertMetric(t, got, "kubenpu_access_policy_info{mode=enforce}", 1)
+	assertNoMetric(t, got, "kubenpu_access_denied_total")
+
+	c.RecordAccessDenied(testTarget("pod-a"))
+	c.RecordAccessDenied(testTarget("pod-a"))
+	assertMetric(t, gather(t, c), denied, 2)
+
+	now := time.Unix(1000, 0)
+	c.PruneContainers(nil, now, time.Minute)
+	assertMetric(t, gather(t, c), denied, 2)
+
+	c.PruneContainers(nil, now.Add(time.Minute), time.Minute)
+	got = gather(t, c)
+	assertNoMetric(t, got, "kubenpu_access_denied_total")
+	assertMetric(t, got, "kubenpu_access_policy_info{mode=enforce}", 1)
+}
+
 func TestSchedExtSource(t *testing.T) {
 	t.Run("enabled exports events", func(t *testing.T) {
 		c := NewCollector()
@@ -219,7 +244,7 @@ func TestSchedExtSource(t *testing.T) {
 }
 
 func TestDescribe(t *testing.T) {
-	ch := make(chan *prometheus.Desc, 16)
+	ch := make(chan *prometheus.Desc, 32)
 	NewCollector().Describe(ch)
 	close(ch)
 
@@ -228,8 +253,8 @@ func TestDescribe(t *testing.T) {
 		count++
 	}
 
-	if count != 15 {
-		t.Errorf("Describe() sent %d descriptors, want 15", count)
+	if count != 17 {
+		t.Errorf("Describe() sent %d descriptors, want 17", count)
 	}
 }
 

@@ -40,6 +40,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- if and (ne (include "kubenpu.lsmMode" .) "off") (not (hasKey .Values.securityContext "appArmorProfile")) }}
+            appArmorProfile:
+              type: Unconfined
+            {{- end }}
           ports:
             - name: metrics
               containerPort: {{ .Values.metrics.port }}
@@ -75,6 +79,12 @@ spec:
               value: {{ .Values.config.schedExt | quote }}
             - name: KUBENPU_SCHED_HINT_TTL
               value: {{ .Values.config.schedHintTTLSeconds | quote }}
+            - name: KUBENPU_LSM
+              value: {{ include "kubenpu.lsmMode" . | quote }}
+            - name: KUBENPU_LSM_ALLOW_NAMESPACES
+              value: {{ .Values.config.lsmAllowNamespaces | quote }}
+            - name: KUBENPU_LSM_DENY_NAMESPACES
+              value: {{ .Values.config.lsmDenyNamespaces | quote }}
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

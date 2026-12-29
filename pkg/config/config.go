@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,10 @@ type Config struct {
 	SchedExt        bool
 	SchedHintTTL    time.Duration
 	Mode            string
+
+	LSM                string
+	LSMAllowNamespaces []string
+	LSMDenyNamespaces  []string
 }
 
 func Load() Config {
@@ -56,6 +61,10 @@ func Load() Config {
 		SchedExt:        getEnvInt("KUBENPU_SCHED_EXT", 0) != 0,
 		SchedHintTTL:    getEnvTimeDuration("KUBENPU_SCHED_HINT_TTL", 30*time.Second),
 		Mode:            getEnv("KUBENPU_MODE", "k8s"),
+
+		LSM:                getEnv("KUBENPU_LSM", "off"),
+		LSMAllowNamespaces: getEnvList("KUBENPU_LSM_ALLOW_NAMESPACES"),
+		LSMDenyNamespaces:  getEnvList("KUBENPU_LSM_DENY_NAMESPACES"),
 	}
 	return cfg
 }
@@ -65,6 +74,18 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getEnvList(key string) []string {
+	var values []string
+
+	for _, value := range strings.Split(os.Getenv(key), ",") {
+		if value = strings.TrimSpace(value); value != "" {
+			values = append(values, value)
+		}
+	}
+
+	return values
 }
 
 func getEnvInt(key string, fallback int) int {

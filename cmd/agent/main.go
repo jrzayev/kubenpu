@@ -32,6 +32,7 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/xe"
 	"github.com/jrzayev/kubenpu/pkg/jobtrace"
 	"github.com/jrzayev/kubenpu/pkg/loader"
+	"github.com/jrzayev/kubenpu/pkg/lsm"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
 	"github.com/jrzayev/kubenpu/pkg/sched"
@@ -79,6 +80,17 @@ func main() {
 	if *versionFlag {
 		fmt.Println("Version: ", appConfig.AppVersion)
 		return
+	}
+
+	accessPolicy, err := lsm.NewPolicy(appConfig.LSM, appConfig.LSMAllowNamespaces, appConfig.LSMDenyNamespaces)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	if *modeFlag == "host" && accessPolicy.Active() {
+		fmt.Fprintf(os.Stderr, "LSM mode %s is not supported in host mode\n", accessPolicy.Mode())
+		os.Exit(1)
 	}
 
 	if *debugFlag {
@@ -226,6 +238,28 @@ func main() {
 		droppedSources = append(droppedSources, tracer.DroppedEvents)
 		skippedSources = append(skippedSources, tracer.SkippedEvents)
 	}
+
+	var access *accessControl
+	var podInfo func(cgroupID uint64) (podmap.ContainerInfo, bool)
+	if accessPolicy.Active() {
+		access, err = startLSM(appConfig, accessPolicy, deviceMap, *debugFlag)
+		if err != nil {
+			log.Fatalf("lsm: access control not started: %v", err)
+		}
+
+		log.Printf("lsm: access control attached: %s devices=%d", accessPolicy, len(deviceMap))
+
+		defer func(a *accessControl) {
+			if cerr := a.Close(); cerr != nil {
+				log.Print(cerr)
+			}
+		}(access)
+
+		podInfo = access.syncer.PodInfo
+		droppedSources = append(droppedSources, access.tracer.DroppedEvents)
+		collector.SetAccessPolicyMode(accessPolicy.Mode())
+	}
+
 	collector.SetKernelDroppedSource(sumSources(droppedSources))
 	collector.SetKernelSkippedSource(sumSources(skippedSources))
 	collector.SetDeviceStatsSource(newDeviceStatsReader(statsDevices).Read)
@@ -310,6 +344,12 @@ func main() {
 				log.Printf("Error closing job ring buffer reader: %v", cerr)
 			}
 		}
+
+		if access != nil {
+			if cerr := access.tracer.CloseReader(); cerr != nil {
+				log.Printf("Error closing access ring buffer reader: %v", cerr)
+			}
+		}
 	}()
 
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
@@ -324,7 +364,10 @@ func main() {
 		devices:       deviceMap,
 		collector:     collector,
 		containerInfo: containerInfo,
+		podInfo:       podInfo,
 		lookupErrors:  newRateLimitedLogger(errorLogInterval),
+		accessDenials: newRateLimitedLogger(errorLogInterval),
+		accessMode:    accessPolicy.Mode(),
 	}
 	readErrors := newRateLimitedLogger(errorLogInterval)
 
@@ -361,6 +404,26 @@ func main() {
 				}
 
 				enqueue(queueItem{job: event, isJob: true})
+			}
+		}()
+	}
+
+	if access != nil {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+
+			for {
+				event, rerr := access.tracer.ReadEvent()
+				if errors.Is(rerr, ringbuf.ErrClosed) {
+					return
+				}
+				if rerr != nil {
+					readErrors.Print(rerr)
+					continue
+				}
+
+				enqueue(queueItem{access: event, isAccess: true})
 			}
 		}()
 	}

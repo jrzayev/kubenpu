@@ -76,6 +76,7 @@ type targetSeries struct {
 	jobInflight   time.Duration
 	jobs          uint64
 	openAtStart   uint64
+	accessDenied  uint64
 	hasAlloc      bool
 	hasSubmit     bool
 	hasJob        bool
@@ -96,6 +97,7 @@ type Collector struct {
 	absentSince        map[Container]time.Time
 	eventsDroppedTotal map[string]uint64
 	deviceInfo         map[deviceKey]struct{}
+	accessPolicyMode   string
 
 	cgroupIndexRebuildsSource func() uint64
 	kernelDroppedSource       func() (uint64, error)
@@ -119,6 +121,8 @@ type Collector struct {
 	deviceInfoDesc      *prometheus.Desc
 	schedExtEnabledDesc *prometheus.Desc
 	schedExtEventsDesc  *prometheus.Desc
+	accessDeniedDesc    *prometheus.Desc
+	accessPolicyDesc    *prometheus.Desc
 }
 
 func NewCollector() *Collector {
@@ -223,6 +227,18 @@ func NewCollector() *Collector {
 			[]string{"event"},
 			nil,
 		),
+		accessDeniedDesc: prometheus.NewDesc(
+			"kubenpu_access_denied_total",
+			"Total number of device opens forbidden by the access policy, audit mode does not block them",
+			[]string{"namespace", "pod", "container", "device", "vendor", "mode"},
+			nil,
+		),
+		accessPolicyDesc: prometheus.NewDesc(
+			"kubenpu_access_policy_info",
+			"Active device access policy",
+			[]string{"mode"},
+			nil,
+		),
 	}
 }
 
@@ -242,6 +258,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.deviceInfoDesc
 	ch <- c.schedExtEnabledDesc
 	ch <- c.schedExtEventsDesc
+	ch <- c.accessDeniedDesc
+	ch <- c.accessPolicyDesc
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
@@ -285,6 +303,15 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			k.driver,
 			k.pciID,
 			k.numaNode,
+		)
+	}
+
+	if c.accessPolicyMode != "" {
+		ch <- prometheus.MustNewConstMetric(
+			c.accessPolicyDesc,
+			prometheus.GaugeValue,
+			1,
+			c.accessPolicyMode,
 		)
 	}
 
@@ -430,6 +457,15 @@ func (c *Collector) collectTargets(ch chan<- prometheus.Metric) {
 				labels...,
 			)
 		}
+
+		if series.accessDenied > 0 {
+			ch <- prometheus.MustNewConstMetric(
+				c.accessDeniedDesc,
+				prometheus.CounterValue,
+				float64(series.accessDenied),
+				append(labels[:len(labels):len(labels)], c.accessPolicyMode)...,
+			)
+		}
 	}
 }
 
@@ -536,6 +572,13 @@ func (c *Collector) RecordOpenAtStart(t Target) {
 	c.target(t).openAtStart++
 }
 
+func (c *Collector) RecordAccessDenied(t Target) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.target(t).accessDenied++
+}
+
 func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, retention time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -597,6 +640,13 @@ func (c *Collector) SetSchedExtSource(source func() (bool, map[string]uint64)) {
 	defer c.mu.Unlock()
 
 	c.schedExtSource = source
+}
+
+func (c *Collector) SetAccessPolicyMode(mode string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.accessPolicyMode = mode
 }
 
 func (c *Collector) SetDeviceStatsSource(source func() []DeviceStats) {

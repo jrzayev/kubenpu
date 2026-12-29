@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/jobtrace"
 	"github.com/jrzayev/kubenpu/pkg/loader"
+	"github.com/jrzayev/kubenpu/pkg/lsm"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"github.com/jrzayev/kubenpu/pkg/podmap"
@@ -43,6 +46,8 @@ func gatherValues(t *testing.T, c *metrics.Collector) map[string]float64 {
 	return values
 }
 
+const knownPodCgroup = 5
+
 func newTestPipeline(info podmap.ContainerInfo, err error) *pipeline {
 	return &pipeline{
 		devices: map[deviceNode]deviceMeta{
@@ -55,7 +60,12 @@ func newTestPipeline(info podmap.ContainerInfo, err error) *pipeline {
 		containerInfo: func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error) {
 			return info, err
 		},
-		lookupErrors: newRateLimitedLogger(time.Minute),
+		podInfo: func(cgroupID uint64) (podmap.ContainerInfo, bool) {
+			return podmap.ContainerInfo{Namespace: "ns", PodName: "pod"}, cgroupID == knownPodCgroup
+		},
+		lookupErrors:  newRateLimitedLogger(time.Minute),
+		accessDenials: newRateLimitedLogger(time.Minute),
+		accessMode:    lsm.ModeEnforce,
 	}
 }
 
@@ -162,6 +172,117 @@ func TestPipelineOpenAtStart(t *testing.T) {
 	}
 	if _, ok := got[name]; ok {
 		t.Errorf("metric %s is present, want absent", name)
+	}
+}
+
+func TestPipelineAccess(t *testing.T) {
+	const tail = ",device=0000:00:0b.0,mode=enforce,namespace=ns,pod=pod,vendor=ivpu}"
+	app := podmap.ContainerInfo{Namespace: "ns", PodName: "pod", ContainerName: "app"}
+
+	tests := []struct {
+		name string
+		pod  uint64
+		info podmap.ContainerInfo
+		err  error
+		want string
+	}{
+		{"container found", knownPodCgroup, app, nil, "kubenpu_access_denied_total{container=app" + tail},
+		{"container of an unknown pod found", 0, app, nil, "kubenpu_access_denied_total{container=app" + tail},
+		{"cgroup gone", knownPodCgroup, podmap.ContainerInfo{}, podmap.ErrNotIndexed, "kubenpu_access_denied_total{container=" + tail},
+		{"container gone", knownPodCgroup, podmap.ContainerInfo{}, podmap.ErrContainerNotFound, "kubenpu_access_denied_total{container=" + tail},
+		{"cri timeout", knownPodCgroup, podmap.ContainerInfo{}, errors.New("deadline exceeded"), "kubenpu_access_denied_total{container=" + tail},
+		{"cgroup of an unknown pod gone", 0, podmap.ContainerInfo{}, podmap.ErrNotIndexed,
+			"kubenpu_events_dropped_total{reason=" + metrics.ReasonNotIndexed + "}"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newTestPipeline(tt.info, tt.err)
+			p.collector.SetAccessPolicyMode(p.accessMode)
+
+			event := lsm.Event{PodCgroupID: tt.pod, Major: 261, TGID: 42, Known: tt.pod != 0}
+			for range 2 {
+				p.handle(queueItem{access: event, isAccess: true})
+			}
+
+			got := gatherValues(t, p.collector)
+			if got[tt.want] != 2 {
+				t.Errorf("%s = %v, want 2", tt.want, got[tt.want])
+			}
+
+			total := 0.0
+			for name, value := range got {
+				if strings.HasPrefix(name, "kubenpu_access_denied") || strings.HasPrefix(name, "kubenpu_events_dropped") {
+					total += value
+				}
+			}
+			if total != 2 {
+				t.Errorf("denied and dropped = %v, want each of 2 denials counted once", total)
+			}
+		})
+	}
+}
+
+func TestAccessDenial(t *testing.T) {
+	event := lsm.Event{CgroupID: 7, TGID: 42, Major: 261, Known: true}
+	target := metrics.Target{
+		Container: metrics.Container{Namespace: "ns", Pod: "pod", Name: "app"},
+		Device:    "0000:00:0b.0",
+		Vendor:    "ivpu",
+	}
+
+	tests := []struct {
+		resolved bool
+		mode     string
+		want     string
+	}{
+		{true, lsm.ModeEnforce, "lsm: denied open of device 0000:00:0b.0 (ivpu) by ns/pod/app: tgid=42 known=true mode=enforce"},
+		{true, lsm.ModeAudit, "lsm: would deny open of device 0000:00:0b.0 (ivpu) by ns/pod/app: tgid=42 known=true mode=audit"},
+		{false, lsm.ModeEnforce, "lsm: denied open of device 261:0 by cgroup 7: tgid=42 known=true mode=enforce"},
+	}
+
+	for _, tt := range tests {
+		if got := accessDenial(event, target, tt.resolved, tt.mode).Error(); got != tt.want {
+			t.Errorf("accessDenial() = %q, want %q", got, tt.want)
+		}
+	}
+
+	target.Container.Name = ""
+	want := "lsm: denied open of device 0000:00:0b.0 (ivpu) by ns/pod: tgid=42 known=true mode=enforce"
+	if got := accessDenial(event, target, true, lsm.ModeEnforce).Error(); got != want {
+		t.Errorf("accessDenial() without a container = %q, want %q", got, want)
+	}
+}
+
+func TestUnprotectedDevices(t *testing.T) {
+	root := t.TempDir()
+	for path, dev := range map[string]string{
+		"drm/card0":          "226:0\n",
+		"drm/card0-HDMI-A-1": "",
+		"drm/renderD128":     "226:128\n",
+		"accel/accel0":       "261:0\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, path), 0o755); err != nil {
+			t.Fatalf("MkdirAll() error = %v", err)
+		}
+		if dev == "" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(root, path, "dev"), []byte(dev), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+
+	devices := map[deviceNode]deviceMeta{{major: 226, minor: 0}: {}, {major: 226, minor: 128}: {}}
+	sysfs := []string{filepath.Join(root, "drm"), filepath.Join(root, "accel"), filepath.Join(root, "missing")}
+
+	if got := unprotectedDevices(devices, sysfs...); !slices.Equal(got, []string{"accel0"}) {
+		t.Errorf("unprotectedDevices() = %v, want [accel0]", got)
+	}
+
+	devices[deviceNode{major: 261, minor: 0}] = deviceMeta{}
+	if got := unprotectedDevices(devices, sysfs...); len(got) != 0 {
+		t.Errorf("unprotectedDevices() with every device found = %v, want none", got)
 	}
 }
 
@@ -273,6 +394,39 @@ func TestPruneOnce(t *testing.T) {
 	}
 	if got := count(); got != 0 {
 		t.Errorf("series after retention = %d, want 0", got)
+	}
+}
+
+func TestPruneAccessWithoutContainer(t *testing.T) {
+	p := newTestPipeline(podmap.ContainerInfo{}, podmap.ErrNotIndexed)
+	p.collector.SetAccessPolicyMode(p.accessMode)
+	p.handle(queueItem{access: lsm.Event{PodCgroupID: knownPodCgroup, Major: 261}, isAccess: true})
+
+	const name = "kubenpu_access_denied_total{container=,device=0000:00:0b.0,mode=enforce,namespace=ns,pod=pod,vendor=ivpu}"
+	live := map[podmap.ContainerInfo]struct{}{{Namespace: "ns", PodName: "pod", ContainerName: "app"}: {}}
+	other := map[podmap.ContainerInfo]struct{}{{Namespace: "ns", PodName: "other", ContainerName: "app"}: {}}
+
+	start := time.Unix(1000, 0)
+	steps := []struct {
+		name       string
+		containers map[podmap.ContainerInfo]struct{}
+		at         time.Time
+		want       float64
+	}{
+		{"pod is running", live, start, 1},
+		{"pod still runs after the retention", live, start.Add(2 * seriesRetention), 1},
+		{"pod is gone", other, start.Add(3 * seriesRetention), 1},
+		{"pod is gone for the retention", other, start.Add(4 * seriesRetention), 0},
+	}
+
+	for _, step := range steps {
+		list := func() (map[podmap.ContainerInfo]struct{}, error) { return step.containers, nil }
+		if err := pruneOnce(p.collector, list, step.at); err != nil {
+			t.Fatalf("pruneOnce() error = %v", err)
+		}
+		if got := gatherValues(t, p.collector)[name]; got != step.want {
+			t.Errorf("%s: %s = %v, want %v", step.name, name, got, step.want)
+		}
 	}
 }
 

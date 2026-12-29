@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -38,4 +39,31 @@ func TestGetEnvTimeDuration(t *testing.T) {
 			t.Errorf("getEnvTimeDuration() = %v, want %v", got, fallback)
 		}
 	})
+}
+
+func TestLoadLSM(t *testing.T) {
+	for _, key := range []string{"KUBENPU_LSM", "KUBENPU_LSM_ALLOW_NAMESPACES", "KUBENPU_LSM_DENY_NAMESPACES"} {
+		t.Setenv(key, "")
+	}
+
+	cfg := Load()
+	if cfg.LSM != "off" || cfg.LSMAllowNamespaces != nil || cfg.LSMDenyNamespaces != nil {
+		t.Errorf("Load() LSM = %q, %v, %v, want off without lists",
+			cfg.LSM, cfg.LSMAllowNamespaces, cfg.LSMDenyNamespaces)
+	}
+
+	t.Setenv("KUBENPU_LSM", "enforce")
+	t.Setenv("KUBENPU_LSM_ALLOW_NAMESPACES", " team-a, ,team-b,")
+	t.Setenv("KUBENPU_LSM_DENY_NAMESPACES", " , ")
+
+	cfg = Load()
+	if cfg.LSM != "enforce" {
+		t.Errorf("Load() LSM = %q, want enforce", cfg.LSM)
+	}
+	if want := []string{"team-a", "team-b"}; !slices.Equal(cfg.LSMAllowNamespaces, want) {
+		t.Errorf("Load() LSMAllowNamespaces = %v, want %v", cfg.LSMAllowNamespaces, want)
+	}
+	if len(cfg.LSMDenyNamespaces) != 0 {
+		t.Errorf("Load() LSMDenyNamespaces = %v, want empty", cfg.LSMDenyNamespaces)
+	}
 }

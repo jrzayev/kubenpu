@@ -27,6 +27,9 @@
       criSocketPath: '/run/containerd/containerd.sock',
       schedExt: 0,
       schedHintTTLSeconds: 30,
+      lsm: 'off',
+      lsmAllowNamespaces: '',
+      lsmDenyNamespaces: '',
     },
 
     mountAccel: false,
@@ -128,6 +131,9 @@
     KUBENPU_CRI_SOCKET_PATH: c.config.criSocketPath,
     KUBENPU_SCHED_EXT: c.config.schedExt,
     KUBENPU_SCHED_HINT_TTL: c.config.schedHintTTLSeconds,
+    KUBENPU_LSM: c.config.lsm,
+    KUBENPU_LSM_ALLOW_NAMESPACES: c.config.lsmAllowNamespaces,
+    KUBENPU_LSM_DENY_NAMESPACES: c.config.lsmDenyNamespaces,
   },
 
   local mount(name, path) = { name: name, mountPath: path, readOnly: true },
@@ -165,7 +171,7 @@
             name: 'agent',
             image: '%s:%s' % [c.image.repository, imageTag],
             imagePullPolicy: c.image.pullPolicy,
-            securityContext: c.securityContext,
+            securityContext: (if std.member(['audit', 'enforce'], c.config.lsm) then { appArmorProfile: { type: 'Unconfined' } } else {}) + c.securityContext,
             ports: [{ name: 'metrics', containerPort: c.metrics.port, protocol: 'TCP' }],
             env: [{ name: k, value: std.toString(env[k]) } for k in std.objectFields(env)] + [{
               name: 'NODE_NAME',

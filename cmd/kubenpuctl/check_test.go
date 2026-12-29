@@ -106,6 +106,36 @@ func TestCheckPrivilegesAndFeatures(t *testing.T) {
 	}
 }
 
+func TestCheckBPFLSM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lsm")
+
+	r := checkBPFLSM(path)
+	if r.Status != statusWarn || !strings.Contains(r.Detail, "lsm=") {
+		t.Errorf("checkBPFLSM(missing) = %+v, want %q with an lsm= hint", r, statusWarn)
+	}
+
+	tests := map[string]string{
+		"lockdown,capability,yama,apparmor":     statusWarn,
+		"capability,bpfilter":                   statusWarn,
+		"lockdown,capability,yama,apparmor,bpf": statusOK,
+		"capability,bpf\n":                      statusOK,
+	}
+
+	for active, want := range tests {
+		if err := os.WriteFile(path, []byte(active), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+
+		r = checkBPFLSM(path)
+		if r.Status != want {
+			t.Errorf("checkBPFLSM(%q) = %q, want %q", active, r.Status, want)
+		}
+		if want == statusWarn && !strings.Contains(r.Detail, "lsm=") {
+			t.Errorf("checkBPFLSM(%q).Detail = %q, want an lsm= hint", active, r.Detail)
+		}
+	}
+}
+
 func testPaths() discovery.Paths {
 	return discovery.Paths{
 		DriPath:   "/dev/dri",

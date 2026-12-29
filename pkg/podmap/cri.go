@@ -25,11 +25,19 @@ const containerNameLabel = "io.kubernetes.container.name"
 const maxListResponseBytes = 16 * 1024 * 1024
 
 var ErrContainerNotFound = errors.New("container not found in CRI")
+var ErrEventsNotSupported = errors.New("container events are not supported by the CRI runtime")
 
 type ContainerInfo struct {
 	Namespace     string
 	PodName       string
 	ContainerName string
+}
+
+type Sandbox struct {
+	Namespace string
+	Name      string
+	UID       string
+	Ready     bool
 }
 
 type CRIClient struct {
@@ -141,6 +149,65 @@ func (c *CRIClient) ListContainers() (map[ContainerInfo]struct{}, error) {
 	}
 
 	return containers, nil
+}
+
+func (c *CRIClient) ListSandboxes(ctx context.Context) ([]Sandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.criTimeout)
+	defer cancel()
+
+	resp, err := c.client.ListPodSandbox(
+		ctx,
+		&runtime.ListPodSandboxRequest{},
+		grpc.MaxCallRecvMsgSize(maxListResponseBytes),
+	)
+	if err != nil {
+		c.conn.ResetConnectBackoff()
+		return nil, fmt.Errorf("list pod sandboxes: %w", err)
+	}
+
+	sandboxes := make([]Sandbox, 0, len(resp.GetItems()))
+	for _, item := range resp.GetItems() {
+		metadata := item.GetMetadata()
+		if metadata.GetUid() == "" || metadata.GetNamespace() == "" {
+			continue
+		}
+
+		sandboxes = append(sandboxes, Sandbox{
+			Namespace: metadata.GetNamespace(),
+			Name:      metadata.GetName(),
+			UID:       metadata.GetUid(),
+			Ready:     item.GetState() == runtime.PodSandboxState_SANDBOX_READY,
+		})
+	}
+
+	return sandboxes, nil
+}
+
+func (c *CRIClient) WatchContainerEvents(ctx context.Context, notify func()) error {
+	stream, err := c.client.GetContainerEvents(
+		ctx,
+		&runtime.GetEventsRequest{},
+		grpc.MaxCallRecvMsgSize(maxListResponseBytes),
+	)
+	if err != nil {
+		return containerEventsError(err)
+	}
+
+	for {
+		if _, err = stream.Recv(); err != nil {
+			return containerEventsError(err)
+		}
+
+		notify()
+	}
+}
+
+func containerEventsError(err error) error {
+	if status.Code(err) == codes.Unimplemented {
+		return fmt.Errorf("%w: %w", ErrEventsNotSupported, err)
+	}
+
+	return fmt.Errorf("read container events: %w", err)
 }
 
 func infoFromLabels(labels map[string]string) (ContainerInfo, bool) {

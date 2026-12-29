@@ -43,6 +43,7 @@ func pruneOnce(collector *metrics.Collector,
 	live := make(map[metrics.Container]struct{}, len(containers))
 	for info := range containers {
 		live[metricsContainer(info)] = struct{}{}
+		live[metrics.Container{Namespace: info.Namespace, Pod: info.PodName}] = struct{}{}
 	}
 
 	collector.PruneContainers(live, now, seriesRetention)

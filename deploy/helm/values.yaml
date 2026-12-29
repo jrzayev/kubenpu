@@ -22,6 +22,9 @@ config:
   criSocketPath: /run/containerd/containerd.sock
   schedExt: 0
   schedHintTTLSeconds: 30
+  lsm: "off"
+  lsmAllowNamespaces: ""
+  lsmDenyNamespaces: ""
 
 mountAccel: false
 

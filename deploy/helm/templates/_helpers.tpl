@@ -42,3 +42,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "kubenpu.criSocketDir" -}}
 {{- .Values.config.criSocketPath | dir -}}
 {{- end -}}
+
+{{- define "kubenpu.lsmMode" -}}
+{{- .Values.config.lsm | default "off" -}}
+{{- end -}}
