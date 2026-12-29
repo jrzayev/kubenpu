@@ -17,12 +17,15 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/nvidia"
+	"github.com/jrzayev/kubenpu/pkg/vfio"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -381,17 +384,18 @@ func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, 
 	groups := []struct {
 		name    string
 		devices []discovery.Device
+		modules func() []string
 		start   func(devices []discovery.Device) error
 	}{
-		{"DRM and accel", drmTraceDevices(devices, all), func(devices []discovery.Device) (err error) {
+		{"DRM and accel", drmTraceDevices(devices, all), drmHookModules, func(devices []discovery.Device) (err error) {
 			s.loader, err = startLoader(s.calls, devices, all, debug)
 			return err
 		}},
-		{"NVIDIA", nvidiaTraceDevices(devices), func([]discovery.Device) (err error) {
+		{"NVIDIA", nvidiaTraceDevices(devices), nil, func([]discovery.Device) (err error) {
 			s.nvidia, err = startNvidiaTrace(s.calls, debug)
 			return err
 		}},
-		{"VFIO", vfioTraceDevices(devices), func(devices []discovery.Device) (err error) {
+		{"VFIO", vfioTraceDevices(devices), vfioHookModules, func(devices []discovery.Device) (err error) {
 			s.vfio, err = startVfioTrace(s.calls, devices, debug)
 			return err
 		}},
@@ -406,7 +410,11 @@ func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, 
 		}
 
 		if err := group.start(group.devices); err != nil {
-			errs = append(errs, fmt.Errorf("%s devices are not traced: %w", group.name, addPrivileges(err)))
+			var modules []string
+			if group.modules != nil && needsSysAdmin(err) {
+				modules = group.modules()
+			}
+			errs = append(errs, fmt.Errorf("%s devices are not traced: %w", group.name, addPrivileges(err, modules)))
 			continue
 		}
 
@@ -430,12 +438,54 @@ func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, 
 	return 0, errors.New("no supported devices found, use --all to trace devices without a vendor")
 }
 
-func addPrivileges(err error) error {
-	if errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("%w: trace needs root, or CAP_BPF and CAP_PERFMON", err)
+func needsSysAdmin(err error) bool {
+	if !errors.Is(err, os.ErrPermission) && !errors.Is(err, ebpf.ErrNotSupported) {
+		return false
 	}
 
-	return err
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+
+	return unix.Capget(&header, &data[0]) == nil && data[0].Effective&(1<<unix.CAP_SYS_ADMIN) == 0
+}
+
+func hookModules(pattern string, hooks ...string) []string {
+	sources, err := btfSources(pattern)
+	if err != nil {
+		return nil
+	}
+	_, modules := findHooks(hooks, sources)
+
+	return modules
+}
+
+func drmHookModules() []string {
+	return hookModules("drm", "drm_ioctl")
+}
+
+func vfioHookModules() []string {
+	hooks, err := vfio.Hooks()
+	if err != nil {
+		return nil
+	}
+
+	return hookModules(vfioModules, hooks...)
+}
+
+func addPrivileges(err error, modules []string) error {
+	var needs []string
+
+	if errors.Is(err, os.ErrPermission) {
+		needs = append(needs, "root, or CAP_BPF and CAP_PERFMON")
+	}
+	if len(modules) > 0 {
+		needs = append(needs, "CAP_SYS_ADMIN for kernel module(s) "+strings.Join(modules, ", "))
+	}
+	if len(needs) == 0 {
+		return err
+	}
+
+	return fmt.Errorf("%w: trace needs %s", err, strings.Join(needs, ", and "))
 }
 
 func (s *traceSession) run(ctx context.Context) error {

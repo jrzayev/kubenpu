@@ -20,6 +20,9 @@ spec:
         {{- end }}
       annotations:
         checksum/config: {{ toYaml .Values.config | sha256sum }}
+        {{- if eq (include "kubenpu.appArmor" .) "annotation" }}
+        container.apparmor.security.beta.kubernetes.io/agent: unconfined
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -40,7 +43,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- include "kubenpu.securityContext" . | nindent 12 }}
-            {{- if and (ne (include "kubenpu.lsmMode" .) "off") (not (hasKey .Values.securityContext "appArmorProfile")) }}
+            {{- if eq (include "kubenpu.appArmor" .) "field" }}
             appArmorProfile:
               type: Unconfined
             {{- end }}

@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
+	"golang.org/x/sys/unix"
 )
 
 func newTestAggregator(calls map[uint32]int) *traceAggregator {
@@ -251,6 +255,41 @@ func TestTraceWithoutDevices(t *testing.T) {
 		if warnings.Len() > 0 {
 			t.Errorf("start(all=%v) printed %q, want nothing", all, warnings.String())
 		}
+	}
+}
+
+func TestAddPrivileges(t *testing.T) {
+	denied := fmt.Errorf("map create: %w", unix.EPERM)
+	unsupported := fmt.Errorf("fentry drm_ioctl: %w", ebpf.ErrNotSupported)
+
+	tests := []struct {
+		name    string
+		err     error
+		modules []string
+		want    string
+	}{
+		{"not root", denied, nil, ": trace needs root, or CAP_BPF and CAP_PERFMON"},
+		{"not root with a module", denied, []string{"drm"},
+			": trace needs root, or CAP_BPF and CAP_PERFMON, and CAP_SYS_ADMIN for kernel module(s) drm"},
+		{"module", unsupported, []string{"drm"}, ": trace needs CAP_SYS_ADMIN for kernel module(s) drm"},
+		{"modules", unsupported, []string{"vfio", "vfio_pci_core"},
+			": trace needs CAP_SYS_ADMIN for kernel module(s) vfio, vfio_pci_core"},
+		{"built in", unsupported, nil, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := addPrivileges(tt.err, tt.modules)
+			if want := tt.err.Error() + tt.want; got.Error() != want || !errors.Is(got, tt.err) {
+				t.Errorf("addPrivileges() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestNeedsSysAdminOtherError(t *testing.T) {
+	if err := errors.New("no hooks attached"); needsSysAdmin(err) {
+		t.Errorf("needsSysAdmin(%v) = true, want false", err)
 	}
 }
 

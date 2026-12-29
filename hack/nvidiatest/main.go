@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/jrzayev/kubenpu/hack/internal/testagent"
 )
 
 const (
@@ -46,16 +48,6 @@ func (c config) validate() error {
 	return nil
 }
 
-func hold(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
-
 func run(ctx context.Context, cfg config) (err error) {
 	if cfg.modules != "" && !moduleLoaded(cfg.driver) {
 		if err = loadModule(cfg.modules, cfg.driver); err != nil {
@@ -81,7 +73,7 @@ func run(ctx context.Context, cfg config) (err error) {
 	}
 
 	fmt.Printf("%s: GPU %s, pid %d, %d MiB allocated\n", readyMessage, gpu, os.Getpid(), size/mib)
-	hold(ctx, cfg.hold)
+	testagent.Hold(ctx, cfg.hold)
 
 	return nil
 }

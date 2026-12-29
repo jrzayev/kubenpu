@@ -24,8 +24,9 @@ make check-manifests
 
 - Without root, the unit tests skip the parts that load BPF maps and programs.
   Run them as root too when you change something there.
-- The linter is golangci-lint version 2. On another system set
-  `GOOS=linux GOARCH=amd64` for it.
+- The linter is golangci-lint. CI uses the version in
+  `hack/golangci-lint/Dockerfile`, because Dependabot can update it there. On
+  another system set `GOOS=linux GOARCH=amd64` for the linter.
 - `make check-manifests` needs Helm. It renders the Helm, Kustomize and Tanka
   manifests and downloads the tools that it needs.
 
@@ -71,8 +72,7 @@ bin/nvidiatest -modules hack/nvidiatest/driver -agent bin/agent
 ### DRM and LSM
 
 These need a cluster node with a supported device at `/dev/dri/renderD128` and
-`bpf` in `/sys/kernel/security/lsm`. With kind, set `cgroupRoot: /` for the
-kubelet, because the agent does not find pods below `kubelet-kubepods.slice`.
+`bpf` in `/sys/kernel/security/lsm`.
 
 Build both images and load them into the container runtime of the node:
 
@@ -91,9 +91,10 @@ helm install kubenpu deploy/helm -n kubenpu --create-namespace --wait \
 hack/lsmtest/test.sh
 ```
 
-The pod in `lsm-allowed` must end as `Succeeded`, the pod in `lsm-denied` as
-`Failed` with `operation not permitted`. With the `i915` driver, the calls of the
-allowed pod are in `kubenpu_ioctl_total` with `kind="wait"`.
+The script checks that the pod in `lsm-allowed` ends as `Succeeded` and the pod
+in `lsm-denied` as `Failed` with `operation not permitted`. With the `i915`
+driver, the calls of the allowed pod are in `kubenpu_ioctl_total` with
+`kind="wait"`.
 
 ## BPF code
 

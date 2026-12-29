@@ -7,6 +7,7 @@ dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 namespaces=(lsm-allowed lsm-denied)
 pod=gpu-client
 timeout=60
+status=0
 
 cleanup() {
   "${kubectl[@]}" delete namespace "${namespaces[@]}" --ignore-not-found
@@ -25,6 +26,26 @@ finished() {
   done
 }
 
+fail() {
+  echo "error: $1" >&2
+  status=1
+}
+
+check() {
+  local name=$1/$pod want=$2 text=$3 problem=$4 current log
+
+  current=$(phase "$1" || echo unknown)
+  log=$("${kubectl[@]}" logs "$pod" -n "$1" || true)
+  echo "== $name: $current"
+  echo "$log"
+
+  if [[ $current != Succeeded && $current != Failed ]]; then
+    fail "$name did not finish in ${timeout}s"
+  elif [[ $current != "$want" || $log != *"$text"* ]]; then
+    fail "$name $problem"
+  fi
+}
+
 deadline=$((SECONDS + timeout))
 
 until "${kubectl[@]}" apply -f "$dir/pods.yaml"; do
@@ -35,20 +56,12 @@ until "${kubectl[@]}" apply -f "$dir/pods.yaml"; do
   sleep 1
 done
 
-status=0
 deadline=$((SECONDS + timeout))
-until finished; do
-  if ((SECONDS >= deadline)); then
-    echo "error: pods did not finish in ${timeout}s" >&2
-    status=1
-    break
-  fi
+until finished || ((SECONDS >= deadline)); do
   sleep 1
 done
 
-for namespace in "${namespaces[@]}"; do
-  echo "== $namespace/$pod: $(phase "$namespace" || echo unknown)"
-  "${kubectl[@]}" logs "$pod" -n "$namespace" || true
-done
+check lsm-allowed Succeeded '' 'must open the device, but it failed'
+check lsm-denied Failed ': operation not permitted' 'must be blocked, but it was not'
 
 exit "$status"

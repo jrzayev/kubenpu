@@ -69,7 +69,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: read the golangci-lint version
+        id: golangci-lint
+        run: |
+          version=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+$' hack/golangci-lint/Dockerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: ${{ steps.golangci-lint.outputs.version }}
           install-mode: goinstall

@@ -25,8 +25,22 @@ updates:
       - ci
 
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /hack/ioctlstorm
     schedule:
       interval: weekly
     labels:
       - dependencies
+    groups:
+      images:
+        patterns:
+          - "*"
+
+  - package-ecosystem: docker
+    directory: /hack/golangci-lint
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+      - ci

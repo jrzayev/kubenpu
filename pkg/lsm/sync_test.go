@@ -171,6 +171,33 @@ func TestSync(t *testing.T) {
 	}
 }
 
+func TestSyncKubeletCgroupRoot(t *testing.T) {
+	const slice = "kubelet.slice/kubelet-kubepods.slice"
+
+	root := t.TempDir()
+	kubepods := makeCgroup(t, root, slice)
+	good := makeCgroup(t, root, slice+"/kubelet-kubepods-burstable.slice/kubelet-kubepods-burstable-poduid_good.slice")
+	bad := makeCgroup(t, root, slice+"/kubelet-kubepods-besteffort.slice/kubelet-kubepods-besteffort-poduid_bad.slice")
+	makeCgroup(t, root, "docker/abc/kubepods/poduid-good")
+	makeCgroup(t, root, "user.slice/"+slice+"/kubelet-kubepods-poduid_good.slice")
+
+	cri := &fakeCRI{sandboxes: []podmap.Sandbox{
+		{Namespace: "good", Name: "a", UID: "uid-good", Ready: true},
+		{Namespace: "bad", Name: "b", UID: "uid-bad", Ready: true},
+	}}
+	store := newFakeStore()
+
+	if err := NewSyncer(allowPolicy(t), cri, store, root).Sync(context.Background()); err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	if want := map[uint64]bool{good: true, bad: false}; !maps.Equal(store.pods, want) {
+		t.Errorf("pods = %v, want %v", store.pods, want)
+	}
+	if want := map[uint64]bool{kubepods: true}; !maps.Equal(store.kubepods, want) {
+		t.Errorf("kubepods = %v, want %v", store.kubepods, want)
+	}
+}
+
 func TestSyncErrors(t *testing.T) {
 	cri := &fakeCRI{sandboxes: []podmap.Sandbox{{Namespace: "good", UID: "uid", Ready: true}}}
 

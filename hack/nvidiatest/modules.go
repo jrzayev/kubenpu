@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jrzayev/kubenpu/hack/internal/testagent"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,6 +64,6 @@ func unloadModule(ctx context.Context, file string) error {
 			return fmt.Errorf("module %s is still in use after %s: %w", file, unloadTimeout, err)
 		}
 
-		hold(ctx, pollInterval)
+		testagent.Hold(ctx, testagent.PollInterval)
 	}
 }

@@ -17,7 +17,13 @@ var ErrNotPod = errors.New("cgroup is not a kubernetes pod")
 var ErrNotIndexed = errors.New("cgroup not found in index")
 var ErrNoKubepods = errors.New("kubepods cgroup not found")
 
-var kubepodsNames = []string{"kubepods.slice", "kubepods"}
+const (
+	kubepodsName = "kubepods"
+	sliceSuffix  = ".slice"
+)
+
+var kubepodsNames = []string{kubepodsName + sliceSuffix, kubepodsName}
+var qosClasses = []string{"burstable", "besteffort"}
 
 type ToIDs struct {
 	PodUID      string
@@ -38,21 +44,14 @@ type Index struct {
 	interval time.Duration
 }
 
-func parseCgroupPath(path string) (*ToIDs, error) {
-	if !strings.Contains(path, "kubepods") {
+func parseCgroupPath(root, path string) (*ToIDs, error) {
+	if !strings.Contains(path, kubepodsName) {
 		return nil, ErrNotPod
 	}
 
-	parts := strings.Split(filepath.ToSlash(path), "/")
-	isKubepods := false
+	kubepods, parts := splitKubepods(root, path)
 	for i, part := range parts {
-		if !isKubepods {
-			if !strings.HasPrefix(part, "kubepods") {
-				continue
-			}
-			isKubepods = true
-		}
-		podUID, ok := podUIDFromPart(part)
+		podUID, ok := podUIDFromPart(part, kubepods)
 		if !ok {
 			continue
 		}
@@ -66,6 +65,49 @@ func parseCgroupPath(path string) (*ToIDs, error) {
 		return &ToIDs{PodUID: podUID, ContainerID: containerID}, nil
 	}
 	return nil, fmt.Errorf("pod UID not found in %q", path)
+}
+
+func splitKubepods(root, path string) (string, []string) {
+	parts := relativeParts(root, path)
+	if i := kubepodsSliceIndex(parts); i >= 0 {
+		return strings.TrimSuffix(parts[i], sliceSuffix), parts[i:]
+	}
+
+	parts = strings.Split(filepath.ToSlash(path), "/")
+	for i, part := range parts {
+		if strings.HasPrefix(part, kubepodsName) {
+			return kubepodsName, parts[i:]
+		}
+	}
+
+	return kubepodsName, nil
+}
+
+func relativeParts(root, path string) []string {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil
+	}
+
+	return strings.Split(filepath.ToSlash(relative), "/")
+}
+
+func kubepodsSliceIndex(parts []string) int {
+	parent := ""
+	for i, part := range parts {
+		name, isSlice := strings.CutSuffix(part, sliceSuffix)
+		component, isChild := strings.CutPrefix(name, parent)
+		if !isSlice || !isChild || component == "" || strings.Contains(component, "-") {
+			return -1
+		}
+
+		if component == kubepodsName {
+			return i
+		}
+		parent = name + "-"
+	}
+
+	return -1
 }
 
 func buildCgroupInodeMap(root string) (map[uint64]string, error) {
@@ -160,12 +202,12 @@ func (idx *Index) ParseCgroupToIDs(cgroupID uint64) (*ToIDs, error) {
 		return nil, err
 	}
 
-	return parseCgroupPath(path)
+	return parseCgroupPath(idx.root, path)
 }
 
-func podUIDFromPart(part string) (string, bool) {
-	if strings.HasPrefix(part, "kubepods-") && strings.HasSuffix(part, ".slice") {
-		_, uid, ok := strings.Cut(strings.TrimSuffix(part, ".slice"), "-pod")
+func podUIDFromPart(part, kubepods string) (string, bool) {
+	if name, ok := strings.CutPrefix(part, kubepods+"-"); ok && strings.HasSuffix(name, sliceSuffix) {
+		_, uid, ok := strings.Cut("-"+strings.TrimSuffix(name, sliceSuffix), "-pod")
 		if !ok || uid == "" {
 			return "", false
 		}
@@ -245,12 +287,21 @@ func kubepodsPaths(root string) ([]string, error) {
 		return paths, nil
 	}
 
+	var nested []string
+
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() || !slices.Contains(kubepodsNames, d.Name()) {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
-		paths = append(paths, path)
+		switch {
+		case isKubeletSlice(root, path):
+			paths = append(paths, path)
+		case slices.Contains(kubepodsNames, d.Name()):
+			nested = append(nested, path)
+		default:
+			return nil
+		}
 		return filepath.SkipDir
 	})
 	if err != nil {
@@ -258,13 +309,35 @@ func kubepodsPaths(root string) ([]string, error) {
 	}
 
 	if len(paths) == 0 {
+		paths = nested
+	}
+	if len(paths) == 0 {
 		return nil, fmt.Errorf("%w in %q", ErrNoKubepods, root)
 	}
 
 	return paths, nil
 }
 
+func isKubeletSlice(root, path string) bool {
+	parts := relativeParts(root, path)
+	if len(parts) == 0 || kubepodsSliceIndex(parts) != len(parts)-1 {
+		return false
+	}
+
+	name := strings.TrimSuffix(filepath.Base(path), sliceSuffix)
+	for _, class := range qosClasses {
+		info, err := os.Stat(filepath.Join(path, name+"-"+class+sliceSuffix))
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+
+	return true
+}
+
 func (c *PodCgroups) scan(kubepods string) error {
+	name := strings.TrimSuffix(filepath.Base(kubepods), sliceSuffix)
+
 	return filepath.WalkDir(kubepods, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path != kubepods && errors.Is(err, fs.ErrNotExist) {
@@ -277,7 +350,7 @@ func (c *PodCgroups) scan(kubepods string) error {
 			return nil
 		}
 
-		podUID, isPod := podUIDFromPart(d.Name())
+		podUID, isPod := podUIDFromPart(d.Name(), name)
 		if !isPod && path != kubepods {
 			return nil
 		}

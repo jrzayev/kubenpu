@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jrzayev/kubenpu/hack/internal/testagent"
 	"golang.org/x/sys/unix"
 )
 
@@ -52,7 +53,7 @@ func count(value int) string {
 	return strconv.Itoa(value)
 }
 
-func memorySteps(s *session, gpu string) []agentStep {
+func memorySteps(s *session, gpu string) []testagent.Step {
 	alloc := func(parent, object uint32, size, want uint64, l layout) func() error {
 		return func() error {
 			got, err := s.allocMemory(parent, object, size, l)
@@ -70,116 +71,116 @@ func memorySteps(s *session, gpu string) []agentStep {
 	}
 	access := layout{access: true}
 
-	return []agentStep{
+	return []testagent.Step{
 		{
-			name: "device opened",
-			do:   []func() error{func() error { return s.open(gpu) }},
-			want: sample{memory: "0", bytes: noSeries, allocs: noSeries, errors: noSeries},
+			Name: "device opened",
+			Do:   []func() error{func() error { return s.open(gpu) }},
+			Want: sample{memory: "0", bytes: noSeries, allocs: noSeries, errors: noSeries},
 		},
 		{
-			name: "memory allocated with 48 byte argument",
-			do:   []func() error{alloc(subdeviceHandle, objectA, 2*mib, 2*mib, access)},
-			want: sample{memory: count(2 * mib), bytes: count(2 * mib), allocs: "1", errors: noSeries},
+			Name: "memory allocated with 48 byte argument",
+			Do:   []func() error{alloc(subdeviceHandle, objectA, 2*mib, 2*mib, access)},
+			Want: sample{memory: count(2 * mib), bytes: count(2 * mib), allocs: "1", errors: noSeries},
 		},
 		{
-			name: "memory allocated with 32 byte argument",
-			do:   []func() error{alloc(deviceHandle, objectB, mib, mib, layout{})},
-			want: sample{memory: count(3 * mib), bytes: count(3 * mib), allocs: "2", errors: noSeries},
+			Name: "memory allocated with 32 byte argument",
+			Do:   []func() error{alloc(deviceHandle, objectB, mib, mib, layout{})},
+			Want: sample{memory: count(3 * mib), bytes: count(3 * mib), allocs: "2", errors: noSeries},
 		},
 		{
-			name: "memory allocated with XFER wrapper",
-			do: []func() error{
+			Name: "memory allocated with XFER wrapper",
+			Do: []func() error{
 				alloc(subdeviceHandle, objectC, mib, mib, layout{access: true, xfer: true}),
 				alloc(deviceHandle, objectD, mib, mib, layout{xfer: true}),
 			},
-			want: sample{memory: count(5 * mib), bytes: count(5 * mib), allocs: "4", errors: noSeries},
+			Want: sample{memory: count(5 * mib), bytes: count(5 * mib), allocs: "4", errors: noSeries},
 		},
 		{
-			name: "driver returns a bigger size",
-			do:   []func() error{alloc(subdeviceHandle, objectE, unalignedSize, alignedSize, access)},
-			want: sample{memory: count(5*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "5", errors: noSeries},
+			Name: "driver returns a bigger size",
+			Do:   []func() error{alloc(subdeviceHandle, objectE, unalignedSize, alignedSize, access)},
+			Want: sample{memory: count(5*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "5", errors: noSeries},
 		},
 		{
-			name: "ioctl fails",
-			do: []func() error{
+			Name: "ioctl fails",
+			Do: []func() error{
 				wantError(unix.EFAULT, func() error {
 					_, err := s.alloc(subdeviceHandle, objectF, classMemory, invalidPointer, access)
 					return err
 				}),
 				wantError(unix.EFAULT, s.allocWithBadXfer),
 			},
-			want: sample{memory: count(5*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "6", errors: "2"},
+			Want: sample{memory: count(5*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "6", errors: "2"},
 		},
 		{
-			name: "driver error with ioctl result 0",
-			do:   []func() error{wantError(statusError(statusNoMemory), alloc(subdeviceHandle, objectF, tooMuchMemory, 0, access))},
-			want: sample{memory: count(5*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "7", errors: "2"},
+			Name: "driver error with ioctl result 0",
+			Do:   []func() error{wantError(statusError(statusNoMemory), alloc(subdeviceHandle, objectF, tooMuchMemory, 0, access))},
+			Want: sample{memory: count(5*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "7", errors: "2"},
 		},
 		{
-			name: "object freed",
-			do:   []func() error{free(subdeviceHandle, objectA)},
-			want: sample{memory: count(3*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "7", errors: "2"},
+			Name: "object freed",
+			Do:   []func() error{free(subdeviceHandle, objectA)},
+			Want: sample{memory: count(3*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "7", errors: "2"},
 		},
 		{
-			name: "object freed twice",
-			do:   []func() error{free(subdeviceHandle, objectA)},
-			want: sample{memory: count(3*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "7", errors: "2"},
+			Name: "object freed twice",
+			Do:   []func() error{free(subdeviceHandle, objectA)},
+			Want: sample{memory: count(3*mib + alignedSize), bytes: count(5*mib + alignedSize), allocs: "7", errors: "2"},
 		},
 		{
-			name: "handle reused",
-			do:   []func() error{alloc(subdeviceHandle, objectA, 3*mib, 3*mib, access)},
-			want: sample{memory: count(6*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "2"},
+			Name: "handle reused",
+			Do:   []func() error{alloc(subdeviceHandle, objectA, 3*mib, 3*mib, access)},
+			Want: sample{memory: count(6*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "2"},
 		},
 		{
-			name: "free fails",
-			do: []func() error{
+			Name: "free fails",
+			Do: []func() error{
 				wantError(unix.EINVAL, func() error { return s.freeWithWrongSize(objectA) }),
 				wantError(statusError(statusInvalidParent), free(invalidHandle, objectA)),
 			},
-			want: sample{memory: count(6*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "3"},
+			Want: sample{memory: count(6*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "3"},
 		},
 		{
-			name: "second object keeps the memory",
-			do: []func() error{
+			Name: "second object keeps the memory",
+			Do: []func() error{
 				func() error { return s.dup(subdeviceHandle, objectF, objectB) },
 				free(deviceHandle, objectB),
 			},
-			want: sample{memory: count(6*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "3"},
+			Want: sample{memory: count(6*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "3"},
 		},
 		{
-			name: "second object freed",
-			do:   []func() error{free(subdeviceHandle, objectF)},
-			want: sample{memory: count(5*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "3"},
+			Name: "second object freed",
+			Do:   []func() error{free(subdeviceHandle, objectF)},
+			Want: sample{memory: count(5*mib + alignedSize), bytes: count(8*mib + alignedSize), allocs: "8", errors: "3"},
 		},
 		{
-			name: "memory allocated with the old heap call",
-			do:   []func() error{heap(heapAllocSize, objectG, 0, mib), heap(heapAllocSize, objectH, heapVirtual, mib)},
-			want: sample{memory: count(6*mib + alignedSize), bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
+			Name: "memory allocated with the old heap call",
+			Do:   []func() error{heap(heapAllocSize, objectG, 0, mib), heap(heapAllocSize, objectH, heapVirtual, mib)},
+			Want: sample{memory: count(6*mib + alignedSize), bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
 		},
 		{
-			name: "memory freed with the old heap call",
-			do:   []func() error{heap(heapFree, objectG, 0, 0)},
-			want: sample{memory: count(5*mib + alignedSize), bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
+			Name: "memory freed with the old heap call",
+			Do:   []func() error{heap(heapFree, objectG, 0, 0)},
+			Want: sample{memory: count(5*mib + alignedSize), bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
 		},
 		{
-			name: "parent freed",
-			do:   []func() error{free(deviceHandle, subdeviceHandle)},
-			want: sample{memory: count(mib), bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
+			Name: "parent freed",
+			Do:   []func() error{free(deviceHandle, subdeviceHandle)},
+			Want: sample{memory: count(mib), bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
 		},
 		{
-			name: "client freed",
-			do:   []func() error{func() error { return s.free(0, s.client) }},
-			want: sample{memory: "0", bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
+			Name: "client freed",
+			Do:   []func() error{func() error { return s.free(0, s.client) }},
+			Want: sample{memory: "0", bytes: count(9*mib + alignedSize), allocs: "9", errors: "3"},
 		},
 		{
-			name: "memory allocated with a new client",
-			do:   []func() error{s.addClient, alloc(subdeviceHandle, 0, 2*mib, 2*mib, access)},
-			want: sample{memory: count(2 * mib), bytes: count(11*mib + alignedSize), allocs: "10", errors: "3"},
+			Name: "memory allocated with a new client",
+			Do:   []func() error{s.addClient, alloc(subdeviceHandle, 0, 2*mib, 2*mib, access)},
+			Want: sample{memory: count(2 * mib), bytes: count(11*mib + alignedSize), allocs: "10", errors: "3"},
 		},
 		{
-			name: "device closed without free",
-			do:   []func() error{s.close},
-			want: sample{memory: "0", bytes: count(11*mib + alignedSize), allocs: "10", errors: "3"},
+			Name: "device closed without free",
+			Do:   []func() error{s.close},
+			Want: sample{memory: "0", bytes: count(11*mib + alignedSize), allocs: "10", errors: "3"},
 		},
 	}
 }
@@ -222,7 +223,7 @@ func (c *child) stop(sig syscall.Signal) error {
 	return nil
 }
 
-func processSteps(cfg config) []agentStep {
+func processSteps(cfg config) []testagent.Step {
 	var first, second *child
 
 	start := func(c **child, memoryMiB string) func() error {
@@ -237,31 +238,31 @@ func processSteps(cfg config) []agentStep {
 		}
 	}
 
-	return []agentStep{
+	return []testagent.Step{
 		{
-			name: "second process",
-			do:   []func() error{start(&first, "4")},
-			want: sample{memory: count(4 * mib), bytes: count(15*mib + alignedSize), allocs: "11", errors: "3"},
+			Name: "second process",
+			Do:   []func() error{start(&first, "4")},
+			Want: sample{memory: count(4 * mib), bytes: count(15*mib + alignedSize), allocs: "11", errors: "3"},
 		},
 		{
-			name: "third process",
-			do:   []func() error{start(&second, "8")},
-			want: sample{memory: count(12 * mib), bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
+			Name: "third process",
+			Do:   []func() error{start(&second, "8")},
+			Want: sample{memory: count(12 * mib), bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
 		},
 		{
-			name: "process killed",
-			do:   []func() error{func() error { return first.stop(syscall.SIGKILL) }},
-			want: sample{memory: count(8 * mib), bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
+			Name: "process killed",
+			Do:   []func() error{func() error { return first.stop(syscall.SIGKILL) }},
+			Want: sample{memory: count(8 * mib), bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
 		},
 		{
-			name: "process ended",
-			do:   []func() error{func() error { return second.stop(syscall.SIGTERM) }},
-			want: sample{memory: "0", bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
+			Name: "process ended",
+			Do:   []func() error{func() error { return second.stop(syscall.SIGTERM) }},
+			Want: sample{memory: "0", bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
 		},
 	}
 }
 
-func lateSteps(s *session, gpu string) []agentStep {
+func lateSteps(s *session, gpu string) []testagent.Step {
 	alloc := func(object uint32) func() error {
 		return func() error {
 			_, err := s.allocMemory(subdeviceHandle, object, 2*mib, layout{access: true})
@@ -269,30 +270,30 @@ func lateSteps(s *session, gpu string) []agentStep {
 		}
 	}
 
-	return []agentStep{
+	return []testagent.Step{
 		{
-			name: "memory was allocated before the agent",
-			want: sample{memory: noSeries, bytes: noSeries, allocs: noSeries, errors: noSeries},
+			Name: "memory was allocated before the agent",
+			Want: sample{memory: noSeries, bytes: noSeries, allocs: noSeries, errors: noSeries},
 		},
 		{
-			name: "more memory allocated",
-			do:   []func() error{alloc(objectB)},
-			want: sample{memory: noSeries, bytes: count(2 * mib), allocs: "1", errors: noSeries},
+			Name: "more memory allocated",
+			Do:   []func() error{alloc(objectB)},
+			Want: sample{memory: noSeries, bytes: count(2 * mib), allocs: "1", errors: noSeries},
 		},
 		{
-			name: "device closed",
-			do:   []func() error{s.close},
-			want: sample{memory: noSeries, bytes: count(2 * mib), allocs: "1", errors: noSeries},
+			Name: "device closed",
+			Do:   []func() error{s.close},
+			Want: sample{memory: noSeries, bytes: count(2 * mib), allocs: "1", errors: noSeries},
 		},
 		{
-			name: "device opened again",
-			do:   []func() error{func() error { return s.open(gpu) }, alloc(objectA)},
-			want: sample{memory: count(2 * mib), bytes: count(4 * mib), allocs: "2", errors: noSeries},
+			Name: "device opened again",
+			Do:   []func() error{func() error { return s.open(gpu) }, alloc(objectA)},
+			Want: sample{memory: count(2 * mib), bytes: count(4 * mib), allocs: "2", errors: noSeries},
 		},
 		{
-			name: "device closed again",
-			do:   []func() error{s.close},
-			want: sample{memory: "0", bytes: count(4 * mib), allocs: "2", errors: noSeries},
+			Name: "device closed again",
+			Do:   []func() error{s.close},
+			Want: sample{memory: "0", bytes: count(4 * mib), allocs: "2", errors: noSeries},
 		},
 	}
 }
@@ -321,8 +322,8 @@ func (a *agent) checkUvm(ctx context.Context, cfg config) error {
 		return err
 	}
 
-	return a.waitFor(ctx, "uvm calls", count(uvmCallCount), func(metrics string) (string, error) {
-		return sumSeries(metrics, "kubenpu_ioctl_total", `device="nvidia-uvm"`, `kind="unknown"`)
+	return a.WaitFor(ctx, "uvm calls", count(uvmCallCount), func(metrics string) (string, error) {
+		return testagent.SumSeries(metrics, "kubenpu_ioctl_total", `device="nvidia-uvm"`, `kind="unknown"`)
 	})
 }
 
@@ -342,22 +343,22 @@ func (a *agent) checkReload(ctx context.Context, cfg config, gpu string) error {
 	}
 
 	s := &session{}
-	return a.runSteps(ctx, []agentStep{
+	return a.runSteps(ctx, []testagent.Step{
 		{
-			name: "memory allocated after the driver was loaded again",
-			do: []func() error{
+			Name: "memory allocated after the driver was loaded again",
+			Do: []func() error{
 				func() error { return s.open(gpu) },
 				func() error {
 					_, err := s.allocMemory(subdeviceHandle, objectA, mib, layout{access: true})
 					return err
 				},
 			},
-			want: sample{memory: count(mib), bytes: count(24*mib + alignedSize), allocs: "13", errors: "3"},
+			Want: sample{memory: count(mib), bytes: count(24*mib + alignedSize), allocs: "13", errors: "3"},
 		},
 		{
-			name: "device closed after the driver was loaded again",
-			do:   []func() error{s.close},
-			want: sample{memory: "0", bytes: count(24*mib + alignedSize), allocs: "13", errors: "3"},
+			Name: "device closed after the driver was loaded again",
+			Do:   []func() error{s.close},
+			Want: sample{memory: "0", bytes: count(24*mib + alignedSize), allocs: "13", errors: "3"},
 		},
 	})
 }
@@ -367,7 +368,7 @@ func checkEarlyAgent(ctx context.Context, cfg config, gpu string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, a.stop()) }()
+	defer func() { err = errors.Join(err, a.Stop()) }()
 
 	return errors.Join(
 		a.waitForLog(ctx, hookLog(cfg.driver), 1),
@@ -392,7 +393,7 @@ func checkLateAgent(ctx context.Context, cfg config, gpu string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, a.stop()) }()
+	defer func() { err = errors.Join(err, a.Stop()) }()
 
 	return errors.Join(
 		a.runSteps(ctx, lateSteps(s, gpu)),

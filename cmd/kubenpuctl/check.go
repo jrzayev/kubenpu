@@ -36,6 +36,8 @@ const (
 
 	cgroupRoot = "/sys/fs/cgroup"
 	btfPath    = "/sys/kernel/btf/vmlinux"
+
+	vfioModules = "vfio*"
 )
 
 type checkResult struct {
@@ -237,15 +239,24 @@ func checkVfioHooks() checkResult {
 		return r
 	}
 
-	spec, err := btf.LoadKernelSpec()
+	sources, err := btfSources(vfioModules)
 	if err != nil {
 		r.Status = statusFail
-		r.Detail = "kernel BTF is not readable: " + err.Error()
+		r.Detail = err.Error()
 		return r
 	}
 
+	return vfioHooksResult(hooks, sources)
+}
+
+func btfSources(pattern string) ([]btfSource, error) {
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return nil, fmt.Errorf("kernel BTF is not readable: %w", err)
+	}
+
 	sources := []btfSource{{spec: spec}}
-	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(btfPath), "vfio*"))
+	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(btfPath), pattern))
 	for _, path := range paths {
 		module := filepath.Base(path)
 		if mod, merr := btf.LoadKernelModuleSpec(module); merr == nil {
@@ -253,13 +264,10 @@ func checkVfioHooks() checkResult {
 		}
 	}
 
-	return vfioHooksResult(hooks, sources)
+	return sources, nil
 }
 
-func vfioHooksResult(hooks []string, sources []btfSource) checkResult {
-	r := checkResult{Name: "vfio hooks"}
-
-	var missing, modules []string
+func findHooks(hooks []string, sources []btfSource) (missing, modules []string) {
 	for _, hook := range hooks {
 		i := slices.IndexFunc(sources, func(source btfSource) bool {
 			var fn *btf.Func
@@ -274,6 +282,13 @@ func vfioHooksResult(hooks []string, sources []btfSource) checkResult {
 		}
 	}
 
+	return missing, modules
+}
+
+func vfioHooksResult(hooks []string, sources []btfSource) checkResult {
+	r := checkResult{Name: "vfio hooks"}
+
+	missing, modules := findHooks(hooks, sources)
 	if len(missing) > 0 {
 		r.Status = statusFail
 		r.Detail = strings.Join(missing, ", ") + " not found in kernel BTF, are the vfio modules loaded?"

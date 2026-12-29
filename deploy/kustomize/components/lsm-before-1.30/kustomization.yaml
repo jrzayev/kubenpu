@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+components:
+  - ../lsm
+
+patches:
+  - target:
+      kind: DaemonSet
+      name: kubenpu
+    patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: kubenpu
+      spec:
+        template:
+          metadata:
+            annotations:
+              container.apparmor.security.beta.kubernetes.io/agent: unconfined
+          spec:
+            containers:
+              - name: agent
+                securityContext:
+                  appArmorProfile: null

@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jrzayev/kubenpu/hack/internal/testagent"
 	"golang.org/x/sys/unix"
 )
 
@@ -474,16 +475,6 @@ func (s *session) close() error {
 	return errors.Join(errs...)
 }
 
-func hold(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
-
 func run(ctx context.Context, cfg config) error {
 	s := &session{}
 	if err := s.setup(cfg); err != nil {
@@ -507,7 +498,7 @@ func run(ctx context.Context, cfg config) error {
 	}
 
 	fmt.Printf("device %s: pid %d, %d interrupts received, %d MiB mapped\n", cfg.device, os.Getpid(), s.received, cfg.dmaMiB)
-	hold(ctx, cfg.hold)
+	testagent.Hold(ctx, cfg.hold)
 
 	if cfg.unmapAll && cfg.dmaMiB > 0 {
 		size, err := s.unmapDMA(dmaUnmapAll, 0, 0)
@@ -516,7 +507,7 @@ func run(ctx context.Context, cfg config) error {
 		}
 
 		fmt.Printf("device %s: %d MiB unmapped\n", cfg.device, size>>20)
-		hold(ctx, cfg.hold)
+		testagent.Hold(ctx, cfg.hold)
 	}
 
 	return nil

@@ -12,7 +12,12 @@ import (
 	"time"
 )
 
-const missingCgroup = uint64(1) << 62
+const (
+	missingCgroup = uint64(1) << 62
+
+	uid        = "0a1b2c3d-1111-2222-3333-444455556666"
+	systemdUID = "0a1b2c3d_1111_2222_3333_444455556666"
+)
 
 func dirInode(t *testing.T, path string) uint64 {
 	t.Helper()
@@ -124,10 +129,109 @@ func TestPruneCache(t *testing.T) {
 	}
 }
 
-func TestFindPodCgroups(t *testing.T) {
-	const uid = "0a1b2c3d-1111-2222-3333-444455556666"
-	const systemdUID = "0a1b2c3d_1111_2222_3333_444455556666"
+func makeDirs(t *testing.T, root string, paths ...string) {
+	t.Helper()
 
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Join(root, path), 0o755); err != nil {
+			t.Fatalf("MkdirAll() error = %v", err)
+		}
+	}
+}
+
+func makeKubepods(t *testing.T, root, kubepods string) {
+	t.Helper()
+
+	name, isSlice := strings.CutSuffix(filepath.Base(kubepods), ".slice")
+	for _, class := range []string{"burstable", "besteffort"} {
+		if isSlice {
+			class = name + "-" + class + ".slice"
+		}
+		makeDirs(t, root, filepath.Join(kubepods, class))
+	}
+}
+
+func TestParseCgroupToIDs(t *testing.T) {
+	const container = "4f2d6b8a0c1e"
+	const scope = "/cri-containerd-" + container + ".scope"
+	const slice = "pod" + systemdUID + ".slice"
+
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"systemd guaranteed", "kubepods.slice/kubepods-" + slice + scope, true},
+		{"systemd burstable", "kubepods.slice/kubepods-burstable.slice/kubepods-burstable-" + slice + scope, true},
+		{"systemd besteffort", "kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-" + slice + scope, true},
+		{"systemd cri-o", "kubepods.slice/kubepods-burstable.slice/kubepods-burstable-" + slice + "/crio-" + container + ".scope", true},
+		{"systemd child of a container", "kubepods.slice/kubepods-" + slice + scope + "/init", true},
+		{"cgroupfs guaranteed", "kubepods/pod" + uid + "/" + container, true},
+		{"cgroupfs burstable", "kubepods/burstable/pod" + uid + "/" + container, true},
+		{"cgroupfs besteffort", "kubepods/besteffort/pod" + uid + "/" + container, true},
+		{"k3s in a container", "docker/0123abcd/kubepods/besteffort/pod" + uid + "/" + container, true},
+		{"k3s in a container with systemd", "system.slice/docker-0123abcd.scope/kubepods.slice/kubepods-" + slice + scope, true},
+		{"own root systemd guaranteed", "kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-" + slice + scope, true},
+		{"own root systemd burstable", "kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-burstable.slice/kubelet-kubepods-burstable-" + slice + scope, true},
+		{"own root systemd besteffort", "kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-besteffort.slice/kubelet-kubepods-besteffort-" + slice + scope, true},
+		{"own root systemd two levels", "a.slice/a-podman.slice/a-podman-kubepods.slice/a-podman-kubepods-" + slice + scope, true},
+		{"own root systemd escaped", "my_root.slice/my_root-kubepods.slice/my_root-kubepods-" + slice + scope, true},
+		{"own root cgroupfs", "kubelet/kubepods/burstable/pod" + uid + "/" + container, true},
+		{"kubelet inside a pod", "kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-" + slice + scope + "/kubepods/podinner/abc", true},
+
+		{"pod without a container", "kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-" + slice, false},
+		{"no pod", "kubelet.slice/kubelet-kubepods.slice", false},
+		{"service", "system.slice/my-kubepods.service", false},
+		{"service with the prefix", "system.slice/kubepods-exporter.service", false},
+		{"slice of a user", "user.slice/user-1000.slice/user@1000.service/kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-" + slice + scope, false},
+		{"slice in another slice", "other.slice/kubelet-kubepods.slice/kubelet-kubepods-" + slice + scope, false},
+		{"slice without its parent", "kubelet-kubepods.slice/kubelet-kubepods-" + slice + scope, false},
+		{"slice with a similar name", "kubelet.slice/kubelet-mykubepods.slice/kubelet-mykubepods-" + slice + scope, false},
+		{"pod slice of another root", "kubelet.slice/kubelet-kubepods.slice/other-kubepods-" + slice + scope, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			makeDirs(t, root, tt.path)
+
+			idx, err := BuildCgroupIndex(root, time.Hour)
+			if err != nil {
+				t.Fatalf("BuildCgroupIndex() error = %v", err)
+			}
+
+			got, err := idx.ParseCgroupToIDs(dirInode(t, filepath.Join(root, tt.path)))
+			if !tt.want {
+				if err == nil || errors.Is(err, ErrNotPod) {
+					t.Errorf("ParseCgroupToIDs() = %+v, %v, want an error that names the cgroup", got, err)
+				}
+				return
+			}
+			if want := (ToIDs{PodUID: uid, ContainerID: container}); err != nil || *got != want {
+				t.Errorf("ParseCgroupToIDs() = %+v, %v, want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestParseCgroupToIDsNotPod(t *testing.T) {
+	root := t.TempDir()
+	paths := []string{"system.slice/containerd.service", "kubelet.slice/kubelet.service", "user.slice/user-1000.slice"}
+	makeDirs(t, root, paths...)
+
+	idx, err := BuildCgroupIndex(root, time.Hour)
+	if err != nil {
+		t.Fatalf("BuildCgroupIndex() error = %v", err)
+	}
+
+	for _, path := range paths {
+		if got, err := idx.ParseCgroupToIDs(dirInode(t, filepath.Join(root, path))); !errors.Is(err, ErrNotPod) {
+			t.Errorf("ParseCgroupToIDs(%s) = %+v, %v, want ErrNotPod", path, got, err)
+		}
+	}
+}
+
+func TestFindPodCgroups(t *testing.T) {
 	tests := []struct {
 		name     string
 		kubepods string
@@ -138,6 +242,13 @@ func TestFindPodCgroups(t *testing.T) {
 		{"cgroupfs guaranteed", "kubepods", "pod" + uid},
 		{"cgroupfs besteffort", "kubepods", "besteffort/pod" + uid},
 		{"nested", "docker/abc/kubepods", "burstable/pod" + uid},
+		{"nested systemd", "docker/abc/kubepods.slice", "kubepods-pod" + systemdUID + ".slice"},
+		{"own root systemd guaranteed", "kubelet.slice/kubelet-kubepods.slice", "kubelet-kubepods-pod" + systemdUID + ".slice"},
+		{"own root systemd besteffort", "kubelet.slice/kubelet-kubepods.slice",
+			"kubelet-kubepods-besteffort.slice/kubelet-kubepods-besteffort-pod" + systemdUID + ".slice"},
+		{"own root systemd two levels", "a.slice/a-podman.slice/a-podman-kubepods.slice",
+			"a-podman-kubepods-burstable.slice/a-podman-kubepods-burstable-pod" + systemdUID + ".slice"},
+		{"own root cgroupfs", "kubelet/kubepods", "burstable/pod" + uid},
 	}
 
 	for _, tt := range tests {
@@ -146,11 +257,9 @@ func TestFindPodCgroups(t *testing.T) {
 			kubepods := filepath.Join(root, tt.kubepods)
 			pod := filepath.Join(kubepods, tt.pod)
 
-			for _, dir := range []string{filepath.Join(pod, "cri-containerd-abc.scope"), filepath.Join(root, "system.slice")} {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatalf("MkdirAll() error = %v", err)
-				}
-			}
+			makeKubepods(t, root, tt.kubepods)
+			makeDirs(t, pod, "cri-containerd-abc.scope")
+			makeDirs(t, root, "system.slice/my-kubepods.service")
 
 			got, err := FindPodCgroups(root)
 			if err != nil {
@@ -168,6 +277,37 @@ func TestFindPodCgroups(t *testing.T) {
 
 	if _, err := FindPodCgroups(t.TempDir()); !errors.Is(err, ErrNoKubepods) {
 		t.Errorf("FindPodCgroups(no kubepods) error = %v, want ErrNoKubepods", err)
+	}
+}
+
+func TestFindPodCgroupsForeign(t *testing.T) {
+	const kubelet = "kubelet.slice/kubelet-kubepods.slice"
+
+	root := t.TempDir()
+	makeDirs(t, root, kubelet, "system.slice/my-kubepods.service")
+	for _, foreign := range []string{
+		"user.slice/user-1000.slice/user@1000.service/" + kubelet,
+		"other.slice/kubelet-kubepods.slice",
+		"kubelet-kubepods.slice",
+		"kubelet.slice/kubelet-mykubepods.slice",
+	} {
+		makeKubepods(t, root, foreign)
+	}
+
+	if got, err := FindPodCgroups(root); !errors.Is(err, ErrNoKubepods) {
+		t.Errorf("FindPodCgroups() without a cgroup of the kubelet = %+v, %v, want ErrNoKubepods", got, err)
+	}
+
+	for _, kubepods := range []string{"docker/abc/kubepods", kubelet, "kubepods.slice"} {
+		makeKubepods(t, root, kubepods)
+
+		got, err := FindPodCgroups(root)
+		if err != nil {
+			t.Fatalf("FindPodCgroups() with %s error = %v", kubepods, err)
+		}
+		if want := []uint64{dirInode(t, filepath.Join(root, kubepods))}; !slices.Equal(got.Kubepods, want) {
+			t.Errorf("Kubepods with %s = %v, want %v", kubepods, got.Kubepods, want)
+		}
 	}
 }
 

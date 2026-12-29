@@ -41,6 +41,8 @@
 
     sysAdmin: false,
 
+    appArmorAnnotation: false,
+
     metrics: { port: 8080 },
 
     service: {
@@ -146,6 +148,8 @@
   local capabilities = std.get(std.get(c.securityContext, 'capabilities', {}), 'add', []),
   local sysAdmin = if c.sysAdmin && !std.member(capabilities, 'SYS_ADMIN') then ['SYS_ADMIN'] else [],
 
+  local unconfined = std.member(['audit', 'enforce'], c.config.lsm),
+
   local mount(name, path) = { name: name, mountPath: path, readOnly: true },
   local hostVolume(name, path) = { name: name, hostPath: { path: path, type: 'Directory' } },
 
@@ -171,7 +175,8 @@
           labels: selectorLabels + c.podLabels,
           annotations: {
             'checksum/config': std.sha256(std.manifestJsonEx(c.config, '')),
-          } + c.podAnnotations,
+          } + (if unconfined && c.appArmorAnnotation then { 'container.apparmor.security.beta.kubernetes.io/agent': 'unconfined' } else {})
+          + c.podAnnotations,
         },
         spec: {
           automountServiceAccountToken: false,
@@ -181,7 +186,7 @@
             name: 'agent',
             image: '%s:%s' % [c.image.repository, imageTag],
             imagePullPolicy: c.image.pullPolicy,
-            securityContext: (if std.member(['audit', 'enforce'], c.config.lsm) then { appArmorProfile: { type: 'Unconfined' } } else {}) + c.securityContext
+            securityContext: (if unconfined && !c.appArmorAnnotation then { appArmorProfile: { type: 'Unconfined' } } else {}) + c.securityContext
                              + (if std.length(sysAdmin) > 0 then { capabilities+: { add: capabilities + sysAdmin } } else {}),
             ports: [{ name: 'metrics', containerPort: c.metrics.port, protocol: 'TCP' }],
             env: [{ name: k, value: std.toString(env[k]) } for k in std.objectFields(env)] + [{

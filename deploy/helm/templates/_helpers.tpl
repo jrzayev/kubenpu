@@ -60,3 +60,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "kubenpu.lsmMode" -}}
 {{- .Values.config.lsm | default "off" -}}
 {{- end -}}
+
+{{- define "kubenpu.appArmor" -}}
+{{- if and (ne (include "kubenpu.lsmMode" .) "off") (not (hasKey .Values.securityContext "appArmorProfile")) -}}
+{{- if semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version -}}
+field
+{{- else if not (hasKey (default dict .Values.podAnnotations) "container.apparmor.security.beta.kubernetes.io/agent") -}}
+annotation
+{{- end -}}
+{{- end -}}
+{{- end -}}

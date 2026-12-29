@@ -1,0 +1,1 @@
+FROM golangci/golangci-lint:v2.16.0
