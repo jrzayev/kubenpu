@@ -11,13 +11,17 @@ import (
 	"time"
 
 	"github.com/jrzayev/kubenpu/hack/internal/testagent"
+	"github.com/jrzayev/kubenpu/hack/internal/testmodule"
 )
 
 const (
+	driverNvidia   = "nvidia"
+	driverNvidiaRs = "nvidia_rs"
+	moduleUvm      = "nvidia-uvm"
+
 	mib          = 1 << 20
 	maxMemoryMiB = 1024
 	firstObject  = 0x5C000010
-	readyMessage = "ready"
 )
 
 type config struct {
@@ -49,8 +53,8 @@ func (c config) validate() error {
 }
 
 func run(ctx context.Context, cfg config) (err error) {
-	if cfg.modules != "" && !moduleLoaded(cfg.driver) {
-		if err = loadModule(cfg.modules, cfg.driver); err != nil {
+	if cfg.modules != "" && !testmodule.Loaded(cfg.driver) {
+		if err = testmodule.Load(cfg.modules, cfg.driver, ""); err != nil {
 			return err
 		}
 	}
@@ -72,7 +76,7 @@ func run(ctx context.Context, cfg config) (err error) {
 		return fmt.Errorf("allocate memory: %w", err)
 	}
 
-	fmt.Printf("%s: GPU %s, pid %d, %d MiB allocated\n", readyMessage, gpu, os.Getpid(), size/mib)
+	fmt.Printf("%s: GPU %s, pid %d, %d MiB allocated\n", testagent.ReadyMessage, gpu, os.Getpid(), size/mib)
 	testagent.Hold(ctx, cfg.hold)
 
 	return nil

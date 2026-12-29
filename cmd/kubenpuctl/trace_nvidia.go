@@ -26,7 +26,7 @@ type gpuMemoryRow struct {
 type nvidiaTrace struct {
 	tracer *nvidia.Tracer
 	calls  *traceAggregator
-	memory processMemory
+	memory processMemory[uint32]
 }
 
 func nvidiaTraceDevices(devices []discovery.Device) []discovery.Device {
@@ -34,7 +34,7 @@ func nvidiaTraceDevices(devices []discovery.Device) []discovery.Device {
 }
 
 func startNvidiaTrace(calls *traceAggregator, debug bool) (*nvidiaTrace, error) {
-	t := &nvidiaTrace{calls: calls, memory: make(processMemory)}
+	t := &nvidiaTrace{calls: calls, memory: make(processMemory[uint32])}
 
 	tracer, err := nvidia.New(nvidia.Options{
 		ModulePath: modulePath,

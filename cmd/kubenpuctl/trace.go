@@ -22,7 +22,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
-	"github.com/jrzayev/kubenpu/pkg/nvidia"
+	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/vfio"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -90,7 +90,7 @@ type memorySize struct {
 	held  bool
 }
 
-type processMemory map[uint32]memorySize
+type processMemory[K comparable] map[K]memorySize
 
 type traceAggregator struct {
 	nodes       map[nodeKey]traceDevice
@@ -229,18 +229,18 @@ func (m memorySize) String() string {
 	return strconv.FormatUint(m.bytes, 10)
 }
 
-func (p processMemory) update(current map[uint32]memorySize) {
-	for tgid, size := range p {
+func (p processMemory[K]) update(current map[K]memorySize) {
+	for process, size := range p {
 		size.held = false
-		p[tgid] = size
+		p[process] = size
 	}
 
-	for tgid, size := range current {
+	for process, size := range current {
 		if size.known {
-			size.bytes = max(size.bytes, p[tgid].bytes)
+			size.bytes = max(size.bytes, p[process].bytes)
 		}
 		size.held = true
-		p[tgid] = size
+		p[process] = size
 	}
 }
 
@@ -259,8 +259,8 @@ func kindLabel(k hw.Kind) string {
 	return k.String()
 }
 
-func countLabel(vendor string, count uint64) string {
-	if vendor == nvidiaVendor {
+func countLabel(s deviceSummary, kind hw.Kind, count uint64) string {
+	if s.Vendor == nvidiaVendor || s.Device == discovery.Kfd && kind == hw.KindSubmit {
 		return "-"
 	}
 	return strconv.FormatUint(count, 10)
@@ -302,7 +302,7 @@ func printTrace(w io.Writer, a *traceAggregator, duration time.Duration) {
 	_, _ = fmt.Fprintln(tw, "DEVICE\tVENDOR\tSUBMIT\tALLOC\tWAIT\tUNMAPPED")
 	for _, s := range a.summary() {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%d\n",
-			s.Device, s.Vendor, countLabel(s.Vendor, s.Submit), s.Alloc, countLabel(s.Vendor, s.Wait), s.Unmapped)
+			s.Device, s.Vendor, countLabel(s, hw.KindSubmit, s.Submit), s.Alloc, countLabel(s, hw.KindWait, s.Wait), s.Unmapped)
 	}
 	_ = tw.Flush()
 }
@@ -377,6 +377,7 @@ type traceSession struct {
 	calls  *traceAggregator
 	loader *loader.Loader
 	nvidia *nvidiaTrace
+	kfd    *kfdTrace
 	vfio   *vfioTrace
 }
 
@@ -393,6 +394,10 @@ func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, 
 		}},
 		{"NVIDIA", nvidiaTraceDevices(devices), nil, func([]discovery.Device) (err error) {
 			s.nvidia, err = startNvidiaTrace(s.calls, debug)
+			return err
+		}},
+		{"AMD compute", kfdDevices(discoveryPaths), nil, func([]discovery.Device) (err error) {
+			s.kfd, err = startKfdTrace(s.calls, amdgpuAddresses(devices), debug)
 			return err
 		}},
 		{"VFIO", vfioTraceDevices(devices), vfioHookModules, func(devices []discovery.Device) (err error) {
@@ -432,7 +437,7 @@ func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, 
 	case len(errs) > 0:
 		return 0, errors.Join(errs...)
 	case all:
-		return 0, errors.New("no DRM, accel, NVIDIA or VFIO devices found")
+		return 0, errors.New("no DRM, accel, NVIDIA, AMD compute or VFIO devices found")
 	}
 
 	return 0, errors.New("no supported devices found, use --all to trace devices without a vendor")
@@ -493,7 +498,7 @@ func (s *traceSession) run(ctx context.Context) error {
 	defer stop()
 
 	events := make(chan loader.Event, traceQueueSize)
-	failed := make(chan error, 3)
+	failed := make(chan error, 4)
 
 	var readers sync.WaitGroup
 	read := func(readEvent func() (loader.Event, error)) {
@@ -519,6 +524,9 @@ func (s *traceSession) run(ctx context.Context) error {
 	if s.nvidia != nil {
 		read(s.nvidia.tracer.ReadEvent)
 	}
+	if s.kfd != nil {
+		read(s.kfd.tracer.ReadEvent)
+	}
 	readers.Go(func() {
 		<-ctx.Done()
 		s.closeReaders()
@@ -528,7 +536,7 @@ func (s *traceSession) run(ctx context.Context) error {
 		close(events)
 	}()
 
-	ticker := time.NewTicker(nvidia.PollInterval)
+	ticker := time.NewTicker(modhook.PollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -562,6 +570,12 @@ func (s *traceSession) readUsage() error {
 		}
 	}
 
+	if s.kfd != nil {
+		if err := s.kfd.read(time.Now()); err != nil {
+			return err
+		}
+	}
+
 	if s.vfio != nil {
 		return s.vfio.read()
 	}
@@ -576,11 +590,17 @@ func (s *traceSession) closeReaders() {
 	if s.nvidia != nil {
 		_ = s.nvidia.tracer.CloseReader()
 	}
+	if s.kfd != nil {
+		_ = s.kfd.tracer.CloseReader()
+	}
 }
 
 func (s *traceSession) close() {
 	if s.vfio != nil {
 		_ = s.vfio.tracer.Close()
+	}
+	if s.kfd != nil {
+		_ = s.kfd.tracer.Close()
 	}
 	if s.nvidia != nil {
 		_ = s.nvidia.tracer.Close()
@@ -593,12 +613,17 @@ func (s *traceSession) close() {
 func (s *traceSession) print(w io.Writer, duration time.Duration) {
 	var tables []func()
 
-	if s.loader != nil || s.nvidia != nil {
+	if s.loader != nil || s.nvidia != nil || s.kfd != nil {
 		tables = append(tables, func() { printTrace(w, s.calls, duration) })
 	}
 	if s.nvidia != nil {
 		if rows := s.nvidia.rows(); len(rows) > 0 {
 			tables = append(tables, func() { printGPUMemory(w, rows) })
+		}
+	}
+	if s.kfd != nil {
+		if rows := s.kfd.rows(); len(rows) > 0 {
+			tables = append(tables, func() { printKfdUsage(w, rows) })
 		}
 	}
 	if s.vfio != nil {
@@ -620,6 +645,9 @@ func (s *traceSession) print(w io.Writer, duration time.Duration) {
 	}
 	if s.nvidia != nil {
 		printLost(w, "NVIDIA event(s) lost", s.nvidia.tracer.DroppedEvents, s.nvidia.tracer.SkippedEvents)
+	}
+	if s.kfd != nil {
+		printLost(w, "AMD compute event(s) lost", s.kfd.tracer.DroppedEvents, s.kfd.tracer.SkippedEvents)
 	}
 	if s.vfio != nil {
 		printLost(w, "VFIO event(s) lost", s.vfio.tracer.DroppedEvents, s.vfio.tracer.SkippedEvents)
@@ -649,15 +677,19 @@ func printLost(w io.Writer, text string, counters ...func() (uint64, error)) {
 var traceCmd = &cobra.Command{
 	Use:   "trace",
 	Short: "Show what each process does with accelerators for a short time, without Kubernetes",
-	Long: `trace counts the ioctls of DRM, accel and NVIDIA devices per process. It also
-shows the GPU memory of processes that use an NVIDIA GPU, and for VFIO devices
-which process uses the device, its interrupts and its DMA size.
+	Long: `trace counts the ioctls of DRM, accel, NVIDIA and AMD compute devices per process.
+It also shows the GPU memory of processes that use an NVIDIA GPU, the GPU memory
+and the busy compute units of processes that use /dev/kfd of an AMD GPU, and for
+VFIO devices which process uses the device, its interrupts and its DMA size.
 
 The interrupts are also shown per channel, the number in vfio-msix[N]. What a
 channel means depends on the device and its driver.
 
 Memory is read every 500ms, the largest size is shown. It is unknown when the
-process opened the device before trace started, or ended too fast to be read.
+process opened the device before trace started, or ended too fast to be read. For
+/dev/kfd the kernel also knows the memory of older processes. Busy compute units
+are a sample, the largest one is shown. Work started on an AMD GPU makes no driver
+call, so it is not in the list of calls.
 
 trace needs root, or CAP_BPF and CAP_PERFMON. When drm or vfio are kernel modules,
 it also needs CAP_SYS_ADMIN. It can run next to the kubeNPU agent.`,

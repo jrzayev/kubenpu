@@ -56,28 +56,35 @@ func TestPrintDevices(t *testing.T) {
 	devices := []discovery.Device{
 		{DriverName: "i915", PciID: "8086:5917", PciAddress: "0000:00:02.0", NumaNode: "0", Nodes: []discovery.Node{{Major: 226}}},
 		{DriverName: "nvidia", PciAddress: "0000:65:00.0", NumaNode: "1", Nodes: []discovery.Node{{Major: 195}, {Major: 226, Minor: 1}}},
+		{DriverName: "amdgpu", PciAddress: "kfd", NumaNode: "-", Nodes: []discovery.Node{{Major: 511}}},
 	}
 
 	tests := []struct {
-		name string
-		hook string
-		want [][]string
+		name  string
+		hooks map[string]string
+		want  [][]string
 	}{
-		{"without NVIDIA", "", [][]string{
+		{"without NVIDIA", nil, [][]string{
 			{"DRIVER", "PCI", "ID", "ADDRESS", "NODES", "VENDOR", "NUMA"},
 			{"i915", "8086:5917", "0000:00:02.0", "226:0", "i915", "0"},
 		}},
-		{"with NVIDIA", "fentry", [][]string{
+		{"with NVIDIA", map[string]string{"0000:65:00.0": "fentry"}, [][]string{
 			{"DRIVER", "PCI", "ID", "ADDRESS", "NODES", "VENDOR", "NUMA", "HOOK"},
 			{"i915", "8086:5917", "0000:00:02.0", "226:0", "i915", "0", "-"},
 			{"nvidia", "-", "0000:65:00.0", "195:0,226:1", "nvidia", "1", "fentry"},
+		}},
+		{"with AMD compute", map[string]string{"0000:65:00.0": "fentry", "kfd": "kprobe"}, [][]string{
+			{"DRIVER", "PCI", "ID", "ADDRESS", "NODES", "VENDOR", "NUMA", "HOOK"},
+			{"i915", "8086:5917", "0000:00:02.0", "226:0", "i915", "0", "-"},
+			{"nvidia", "-", "0000:65:00.0", "195:0,226:1", "nvidia", "1", "fentry"},
+			{"amdgpu", "-", "kfd", "511:0", "amdgpu", "-", "kprobe"},
 		}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out strings.Builder
-			printDevices(&out, devices[:len(tt.want)-1], tt.hook)
+			printDevices(&out, devices[:len(tt.want)-1], tt.hooks)
 
 			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 			if len(lines) != len(tt.want) {

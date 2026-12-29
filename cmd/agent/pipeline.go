@@ -39,7 +39,7 @@ type queueItem struct {
 
 type pipeline struct {
 	devices       map[deviceNode]deviceMeta
-	nvidia        *nvidiaDevices
+	driverNodes   []*driverNodes
 	collector     *metrics.Collector
 	containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	podInfo       func(cgroupID uint64) (podmap.ContainerInfo, bool)
@@ -68,11 +68,14 @@ func (p *pipeline) handle(item queueItem) {
 }
 
 func (p *pipeline) device(node deviceNode) (deviceMeta, bool) {
-	if device, ok := p.devices[node]; ok {
-		return device, true
+	for _, nodes := range p.driverNodes {
+		if device, ok := nodes.get(node); ok {
+			return device, true
+		}
 	}
 
-	return p.nvidia.get(node)
+	device, ok := p.devices[node]
+	return device, ok
 }
 
 func (p *pipeline) handleIoctl(event loader.Event) {
@@ -111,16 +114,13 @@ func (p *pipeline) handleOpen(holder openfiles.Holder) {
 		return
 	}
 
-	info, err := p.containerInfo(holder.CgroupID, holder.TGID)
-	if err != nil {
-		if dropReason(err) == metrics.ReasonLookupError {
-			p.lookupErrors.Print(err)
-		}
+	container, ok := findContainer(p.containerInfo, holder.CgroupID, holder.TGID, p.lookupErrors)
+	if !ok {
 		return
 	}
 
 	p.collector.RecordOpenAtStart(metrics.Target{
-		Container: metricsContainer(info),
+		Container: container,
 		Device:    device.pciAddress,
 		Vendor:    device.vendor,
 	})
@@ -211,6 +211,19 @@ func dropReason(err error) string {
 		return metrics.ReasonContainerNotFound
 	}
 	return metrics.ReasonLookupError
+}
+
+func findContainer(containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error),
+	cgroupID uint64, tgid uint32, lookupErrors *rateLimitedLogger) (metrics.Container, bool) {
+	info, err := containerInfo(cgroupID, tgid)
+	if err != nil {
+		if dropReason(err) == metrics.ReasonLookupError {
+			lookupErrors.Print(err)
+		}
+		return metrics.Container{}, false
+	}
+
+	return metricsContainer(info), true
 }
 
 func metricsContainer(info podmap.ContainerInfo) metrics.Container {

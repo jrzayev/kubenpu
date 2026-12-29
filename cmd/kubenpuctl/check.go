@@ -17,6 +17,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/lsm"
+	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/nvidia"
 	"github.com/jrzayev/kubenpu/pkg/vfio"
 	"github.com/spf13/cobra"
@@ -73,26 +74,35 @@ var checkCmd = &cobra.Command{
 		hasVfio := slices.ContainsFunc(devices, discovery.Device.IsVfio)
 		hasNvidia := discovery.HasNvidia(devices, discoveryPaths)
 		hasDrm := slices.ContainsFunc(devices, func(d discovery.Device) bool { return !d.IsVfio() && !d.IsNvidia() })
+		hasKfd := discovery.HasKfd(discoveryPaths)
+		kfdDevice := kfdDevices(discoveryPaths)
 
 		results := []checkResult{
 			checkKernelRelease(),
 			checkCgroupV2(cgroupRoot),
 			checkBTF(btfPath),
-			optionalCheck(checkDrmIoctl(), !hasDrm && (hasVfio || hasNvidia)),
+			optionalCheck(checkDrmIoctl(), !hasDrm && (hasVfio || hasNvidia || hasKfd)),
 			checkBPFFeatures(root),
 			checkBPFLSM(lsm.ActiveFile),
 			checkPrivileges(root),
 		}
 
 		if hasVfio {
-			results = append(results, optionalCheck(checkVfioHooks(), hasDrm || hasNvidia))
+			results = append(results, optionalCheck(checkVfioHooks(), hasDrm || hasNvidia || hasKfd))
 		}
 
 		if hasNvidia {
-			results = append(results, optionalCheck(checkNvidiaHooks(modulePath), hasDrm || hasVfio))
+			results = append(results, optionalCheck(checkNvidiaHooks(modulePath), hasDrm || hasVfio || hasKfd))
 		}
 
-		deviceChecks := checkDevices(devices, discoveryPaths)
+		if hasKfd {
+			results = append(results, optionalCheck(checkKfdHooks(modulePath), hasDrm || hasVfio || hasNvidia))
+		}
+		if len(kfdDevice) > 0 {
+			results = append(results, checkKfdFiles(readKfdFiles(discoveryPaths.SysfsKfdPath, amdgpuAddresses(devices))))
+		}
+
+		deviceChecks := checkDevices(append(devices, kfdDevice...), discoveryPaths)
 		results = append(results, summarizeDevices(deviceChecks))
 
 		out := cmd.OutOrStdout()
@@ -304,16 +314,20 @@ func vfioHooksResult(hooks []string, sources []btfSource) checkResult {
 }
 
 func checkNvidiaHooks(modulePath string) checkResult {
-	hooks, err := nvidia.ReadStatus(modulePath)
-	if err != nil {
-		return checkResult{Name: "nvidia hooks", Status: statusFail, Detail: err.Error()}
-	}
-
-	return nvidiaHooksResult(hooks)
+	return moduleHooksResult("nvidia hooks", modulePath, nvidia.ReadStatus)
 }
 
-func nvidiaHooksResult(hooks []nvidia.Status) checkResult {
-	r := checkResult{Name: "nvidia hooks", Status: statusOK}
+func moduleHooksResult(name, modulePath string, readStatus func(modulePath string) ([]modhook.Status, error)) checkResult {
+	hooks, err := readStatus(modulePath)
+	if err != nil {
+		return checkResult{Name: name, Status: statusFail, Detail: err.Error()}
+	}
+
+	return hooksResult(name, hooks)
+}
+
+func hooksResult(name string, hooks []modhook.Status) checkResult {
+	r := checkResult{Name: name, Status: statusOK}
 
 	if len(hooks) == 0 {
 		r.Status = statusWarn
@@ -325,10 +339,10 @@ func nvidiaHooksResult(hooks []nvidia.Status) checkResult {
 	details := make([]string, 0, len(hooks))
 	for _, h := range hooks {
 		switch {
-		case h.Expected == nvidia.HookNone:
+		case h.Expected == modhook.HookNone:
 			missing++
 			details = append(details, h.Function+" not found")
-		case h.InUse == nvidia.HookNone:
+		case h.InUse == modhook.HookNone:
 			details = append(details, fmt.Sprintf("%s: %s expected", h.Function, h.Expected))
 		case h.InUse != h.Expected:
 			details = append(details, fmt.Sprintf("%s: %s in use, %s when the GPU is busy and the agent has SYS_ADMIN",

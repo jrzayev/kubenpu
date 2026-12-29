@@ -1068,7 +1068,7 @@
     {
       "id": 26,
       "type": "row",
-      "title": "NVIDIA",
+      "title": "GPU compute",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1082,14 +1082,14 @@
       "id": 27,
       "type": "timeseries",
       "title": "GPU memory by pod",
-      "description": "GPU memory the pod requested through the NVIDIA driver and did not free yet. This is not the exact number of nvidia-smi. The size is missing when kubenpu does not know it, for example for a process that opened the GPU before the agent started: unknown, not zero. Work started on the GPU makes no driver call, so launches are not visible. Click a line to open the pod.",
+      "description": "GPU memory the pod allocated and did not free yet. NVIDIA: the requested sizes, this is not the exact number of nvidia-smi. AMD: the number the driver counts for compute programs (ROCm), memory of graphics programs is not included. The size is missing when kubenpu does not know it, for example for a process that opened the GPU before the agent started: unknown, not zero. Work started on the GPU makes no driver call, so launches are not visible. Click a line to open the pod.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
         "y": 48
       },
@@ -1136,6 +1136,70 @@
             "uid": "${datasource}"
           },
           "expr": "sum by (namespace, pod) (kubenpu_gpu_memory_allocated_bytes{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"})",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Busy compute units by pod",
+      "description": "AMD GPU compute units that were busy at the moment of the last reading. This is a sample, not an average: work between two readings is not visible. Only for AMD GPUs whose driver reports it, for example Instinct MI300. Pods that share a compute unit both count it. Work started on the GPU makes no driver call, so launches are not visible. Click a line to open the pod.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "links": [
+            {
+              "title": "Open this pod",
+              "url": "/d/kubenpu-pod/kubenpu-pod?${datasource:queryparam}&${node:queryparam}&var-namespace=${__field.labels.namespace}&var-pod=${__field.labels.pod}&${__url_time_range}"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod) (kubenpu_gpu_compute_units_busy{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"})",
           "legendFormat": "{{namespace}}/{{pod}}",
           "refId": "A",
           "range": true

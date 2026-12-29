@@ -1,4 +1,4 @@
-package main
+package testmodule
 
 import (
 	"context"
@@ -13,43 +13,45 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	driverNvidia   = "nvidia"
-	driverNvidiaRs = "nvidia_rs"
-
-	moduleUvm     = "nvidia-uvm"
-	unloadTimeout = 15 * time.Second
-)
+const unloadTimeout = 15 * time.Second
 
 func moduleName(file string) string {
 	return strings.ReplaceAll(file, "-", "_")
 }
 
-func moduleLoaded(file string) bool {
+func Loaded(file string) bool {
 	info, err := os.Lstat(filepath.Join("/sys/module", moduleName(file)))
 	return err == nil && info.IsDir()
 }
 
-func hasBTF(file string) bool {
-	_, err := os.Stat(filepath.Join("/sys/kernel/btf", moduleName(file)))
-	return err == nil
+func HookLog(file string) string {
+	hook := "kprobe/kretprobe"
+	if _, err := os.Stat(filepath.Join("/sys/kernel/btf", moduleName(file))); err == nil {
+		hook = "fentry/fexit"
+	}
+
+	return fmt.Sprintf("module %s traced with %s", moduleName(file), hook)
 }
 
-func loadModule(dir, file string) error {
+func UnloadLog(file string) string {
+	return fmt.Sprintf("module %s unloaded", moduleName(file))
+}
+
+func Load(dir, file, params string) error {
 	module, err := os.Open(filepath.Join(dir, file+".ko"))
 	if err != nil {
 		return fmt.Errorf("open module: %w", err)
 	}
 	defer func() { _ = module.Close() }()
 
-	if err = unix.FinitModule(int(module.Fd()), "", 0); err != nil {
+	if err = unix.FinitModule(int(module.Fd()), params, 0); err != nil {
 		return fmt.Errorf("load module %s: %w", file, err)
 	}
 
 	return nil
 }
 
-func unloadModule(ctx context.Context, file string) error {
+func Unload(ctx context.Context, file string) error {
 	deadline := time.Now().Add(unloadTimeout)
 
 	for {

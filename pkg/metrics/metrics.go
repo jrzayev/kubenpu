@@ -51,9 +51,9 @@ type DMATarget struct {
 	Vendor    string
 }
 
-type GPUMemoryTarget struct {
-	Container Container
-	Vendor    string
+type GPU struct {
+	Device string
+	Vendor string
 }
 
 type IoctlCall struct {
@@ -112,7 +112,9 @@ type Collector struct {
 	accessPolicyMode   string
 	openDevices        map[Target]uint64
 	dmaMapped          map[DMATarget]uint64
-	gpuMemory          map[GPUMemoryTarget]uint64
+	gpuMemory          map[string]map[Target]uint64
+	busyComputeUnits   map[Target]uint64
+	computeUnits       map[GPU]uint64
 
 	cgroupIndexRebuildsSource func() uint64
 	kernelDroppedSource       func() (uint64, error)
@@ -143,6 +145,8 @@ type Collector struct {
 	dmaMappedDesc       *prometheus.Desc
 	interruptsDesc      *prometheus.Desc
 	gpuMemoryDesc       *prometheus.Desc
+	busyUnitsDesc       *prometheus.Desc
+	computeUnitsDesc    *prometheus.Desc
 }
 
 func NewCollector() *Collector {
@@ -156,6 +160,7 @@ func NewCollector() *Collector {
 		absentSince:        make(map[Container]time.Time),
 		eventsDroppedTotal: dropped,
 		deviceInfo:         make(map[deviceKey]struct{}),
+		gpuMemory:          make(map[string]map[Target]uint64),
 
 		ioctlDesc: prometheus.NewDesc(
 			"kubenpu_ioctl_total",
@@ -279,8 +284,20 @@ func NewCollector() *Collector {
 		),
 		gpuMemoryDesc: prometheus.NewDesc(
 			"kubenpu_gpu_memory_allocated_bytes",
-			"GPU memory requested through the driver and not freed yet",
-			[]string{"namespace", "pod", "container", "vendor"},
+			"GPU memory requested through the driver and not freed yet, device is empty when the GPU is not known",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		busyUnitsDesc: prometheus.NewDesc(
+			"kubenpu_gpu_compute_units_busy",
+			"GPU compute units that were busy at the moment of the last reading, a sample and not an average",
+			[]string{"namespace", "pod", "container", "device", "vendor"},
+			nil,
+		),
+		computeUnitsDesc: prometheus.NewDesc(
+			"kubenpu_gpu_compute_units",
+			"Number of compute units of the GPU",
+			[]string{"device", "vendor"},
 			nil,
 		),
 	}
@@ -308,6 +325,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.dmaMappedDesc
 	ch <- c.interruptsDesc
 	ch <- c.gpuMemoryDesc
+	ch <- c.busyUnitsDesc
+	ch <- c.computeUnitsDesc
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
@@ -318,7 +337,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 
 	c.collectTargets(ch)
 	c.collectVfio(ch)
-	c.collectGPUMemory(ch)
+	c.collectGPU(ch)
 
 	for reason, value := range c.eventsDroppedTotal {
 		ch <- prometheus.MustNewConstMetric(
@@ -556,16 +575,34 @@ func (c *Collector) collectVfio(ch chan<- prometheus.Metric) {
 	}
 }
 
-func (c *Collector) collectGPUMemory(ch chan<- prometheus.Metric) {
-	for target, bytes := range c.gpuMemory {
+func (c *Collector) collectGPU(ch chan<- prometheus.Metric) {
+	collect := func(desc *prometheus.Desc, values map[Target]uint64) {
+		for target, value := range values {
+			ch <- prometheus.MustNewConstMetric(
+				desc,
+				prometheus.GaugeValue,
+				float64(value),
+				target.Container.Namespace,
+				target.Container.Pod,
+				target.Container.Name,
+				target.Device,
+				target.Vendor,
+			)
+		}
+	}
+
+	for _, allocated := range c.gpuMemory {
+		collect(c.gpuMemoryDesc, allocated)
+	}
+	collect(c.busyUnitsDesc, c.busyComputeUnits)
+
+	for gpu, units := range c.computeUnits {
 		ch <- prometheus.MustNewConstMetric(
-			c.gpuMemoryDesc,
+			c.computeUnitsDesc,
 			prometheus.GaugeValue,
-			float64(bytes),
-			target.Container.Namespace,
-			target.Container.Pod,
-			target.Container.Name,
-			target.Vendor,
+			float64(units),
+			gpu.Device,
+			gpu.Vendor,
 		)
 	}
 }
@@ -705,11 +742,19 @@ func (c *Collector) SetDMAMapped(mapped map[DMATarget]uint64) {
 	c.dmaMapped = mapped
 }
 
-func (c *Collector) SetGPUMemory(allocated map[GPUMemoryTarget]uint64) {
+func (c *Collector) SetGPUMemory(vendor string, allocated map[Target]uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.gpuMemory = allocated
+	c.gpuMemory[vendor] = allocated
+}
+
+func (c *Collector) SetComputeUnits(busy map[Target]uint64, total map[GPU]uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.busyComputeUnits = busy
+	c.computeUnits = total
 }
 
 func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, retention time.Duration) {

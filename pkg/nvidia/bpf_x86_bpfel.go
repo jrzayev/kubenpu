@@ -13,19 +13,10 @@ import (
 	"github.com/cilium/ebpf"
 )
 
-type bpfEvent struct {
-	_          structs.HostLayout
-	Timestamp  uint64
-	CgroupId   uint64
-	DurationNs uint64
-	AllocBytes uint64
-	Tgid       uint32
-	Cmd        uint32
-	Minor      uint32
-	Ret        int32
-	Major      uint16
-	Kind       uint8
-	Pad        [5]uint8
+type bpfModuleSettings struct {
+	_            structs.HostLayout
+	KnownSinceNs uint64
+	Hooks        [2]uint32
 }
 
 type bpfNvidiaClient struct {
@@ -72,12 +63,6 @@ type bpfNvidiaProcess struct {
 	CgroupId uint64
 	Unknown  uint32
 	Pad      uint32
-}
-
-type bpfNvidiaSettings struct {
-	_            structs.HostLayout
-	KnownSinceNs uint64
-	Hooks        [2]uint32
 }
 
 // Names of all BPF objects in the ELF.

@@ -1,18 +1,15 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/jrzayev/kubenpu/hack/internal/testagent"
+	"github.com/jrzayev/kubenpu/hack/internal/testmodule"
 	"golang.org/x/sys/unix"
 )
 
@@ -35,10 +32,6 @@ const (
 
 	childCalls = 4
 )
-
-type child struct {
-	cmd *exec.Cmd
-}
 
 func wantError(want error, call func() error) func() error {
 	return func() error {
@@ -185,55 +178,13 @@ func memorySteps(s *session, gpu string) []testagent.Step {
 	}
 }
 
-func startChild(path string, args ...string) (*child, error) {
-	c := &child{cmd: exec.Command(path)}
-	c.cmd.Args = append(c.cmd.Args, args...)
-	c.cmd.Stderr = os.Stderr
-
-	output, err := c.cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("start process: %w", err)
-	}
-	if err = c.cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start process: %w", err)
-	}
-
-	line, err := bufio.NewReader(output).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, errors.Join(fmt.Errorf("read process output: %w", err), c.stop(syscall.SIGKILL))
-	}
-	if !strings.HasPrefix(line, readyMessage) {
-		return nil, errors.Join(fmt.Errorf("process is not ready: %q", line), c.stop(syscall.SIGKILL))
-	}
-	controlCalls.Add(childCalls)
-
-	return c, nil
-}
-
-func (c *child) stop(sig syscall.Signal) error {
-	if err := c.cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return fmt.Errorf("stop process: %w", err)
-	}
-
-	var exitErr *exec.ExitError
-	if err := c.cmd.Wait(); err != nil && !errors.As(err, &exitErr) {
-		return fmt.Errorf("wait for process: %w", err)
-	}
-
-	return nil
-}
-
 func processSteps(cfg config) []testagent.Step {
-	var first, second *child
+	var first, second *testagent.Child
 
-	start := func(c **child, memoryMiB string) func() error {
-		return func() error {
-			path, err := os.Executable()
-			if err != nil {
-				return fmt.Errorf("find own binary: %w", err)
-			}
-
-			*c, err = startChild(path, "-driver="+cfg.driver, "-memory="+memoryMiB, "-hold=1h")
+	start := func(c **testagent.Child, memoryMiB string) func() error {
+		return func() (err error) {
+			*c, err = testagent.StartChild(nil, "-driver="+cfg.driver, "-memory="+memoryMiB, "-hold=1h")
+			controlCalls.Add(childCalls)
 			return err
 		}
 	}
@@ -251,12 +202,12 @@ func processSteps(cfg config) []testagent.Step {
 		},
 		{
 			Name: "process killed",
-			Do:   []func() error{func() error { return first.stop(syscall.SIGKILL) }},
+			Do:   []func() error{func() error { return first.Stop(syscall.SIGKILL) }},
 			Want: sample{memory: count(8 * mib), bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
 		},
 		{
 			Name: "process ended",
-			Do:   []func() error{func() error { return second.stop(syscall.SIGTERM) }},
+			Do:   []func() error{func() error { return second.Stop(syscall.SIGTERM) }},
 			Want: sample{memory: "0", bytes: count(23*mib + alignedSize), allocs: "12", errors: "3"},
 		},
 	}
@@ -298,21 +249,12 @@ func lateSteps(s *session, gpu string) []testagent.Step {
 	}
 }
 
-func hookLog(file string) string {
-	hook := "kprobe/kretprobe"
-	if hasBTF(file) {
-		hook = "fentry/fexit"
-	}
-
-	return fmt.Sprintf("module %s traced with %s", moduleName(file), hook)
-}
-
 func (a *agent) checkUvm(ctx context.Context, cfg config) error {
 	if cfg.driver == driverNvidia {
-		if err := loadModule(cfg.modules, moduleUvm); err != nil {
+		if err := testmodule.Load(cfg.modules, moduleUvm, ""); err != nil {
 			return err
 		}
-		if err := a.waitForLog(ctx, hookLog(moduleUvm), 1); err != nil {
+		if err := a.WaitForLog(ctx, testmodule.HookLog(moduleUvm), 1); err != nil {
 			return err
 		}
 	}
@@ -328,17 +270,17 @@ func (a *agent) checkUvm(ctx context.Context, cfg config) error {
 }
 
 func (a *agent) checkReload(ctx context.Context, cfg config, gpu string) error {
-	if err := errors.Join(unloadModule(ctx, moduleUvm), unloadModule(ctx, cfg.driver)); err != nil {
+	if err := errors.Join(testmodule.Unload(ctx, moduleUvm), testmodule.Unload(ctx, cfg.driver)); err != nil {
 		return err
 	}
-	if err := a.waitForLog(ctx, "module "+cfg.driver+" unloaded", 1); err != nil {
+	if err := a.WaitForLog(ctx, testmodule.UnloadLog(cfg.driver), 1); err != nil {
 		return err
 	}
 
-	if err := loadModule(cfg.modules, cfg.driver); err != nil {
+	if err := testmodule.Load(cfg.modules, cfg.driver, ""); err != nil {
 		return err
 	}
-	if err := a.waitForLog(ctx, hookLog(cfg.driver), 2); err != nil {
+	if err := a.WaitForLog(ctx, testmodule.HookLog(cfg.driver), 2); err != nil {
 		return err
 	}
 
@@ -371,7 +313,7 @@ func checkEarlyAgent(ctx context.Context, cfg config, gpu string) (err error) {
 	defer func() { err = errors.Join(err, a.Stop()) }()
 
 	return errors.Join(
-		a.waitForLog(ctx, hookLog(cfg.driver), 1),
+		a.WaitForLog(ctx, testmodule.HookLog(cfg.driver), 1),
 		a.runSteps(ctx, append(memorySteps(&session{}, gpu), processSteps(cfg)...)),
 		a.checkUvm(ctx, cfg),
 		a.checkReload(ctx, cfg, gpu),
@@ -397,18 +339,18 @@ func checkLateAgent(ctx context.Context, cfg config, gpu string) (err error) {
 
 	return errors.Join(
 		a.runSteps(ctx, lateSteps(s, gpu)),
-		a.waitForLog(ctx, fmt.Sprintf("GPU memory of process %d in", os.Getpid()), 1),
+		a.WaitForLog(ctx, fmt.Sprintf("GPU memory of process %d in", os.Getpid()), 1),
 		a.checkCalls(ctx, "every call after the start reported once"),
 		a.checkDrops(ctx, "nothing lost after a late start", 0),
 	)
 }
 
 func checkAgent(ctx context.Context, cfg config) error {
-	if moduleLoaded(cfg.driver) {
+	if testmodule.Loaded(cfg.driver) {
 		if _, err := findGPU(); err != nil {
 			return err
 		}
-	} else if err := loadModule(cfg.modules, cfg.driver); err != nil {
+	} else if err := testmodule.Load(cfg.modules, cfg.driver, ""); err != nil {
 		return err
 	}
 

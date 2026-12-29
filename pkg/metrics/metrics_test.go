@@ -255,8 +255,8 @@ func TestDescribe(t *testing.T) {
 		count++
 	}
 
-	if count != 21 {
-		t.Errorf("Describe() sent %d descriptors, want 21", count)
+	if count != 23 {
+		t.Errorf("Describe() sent %d descriptors, want 23", count)
 	}
 }
 
@@ -406,20 +406,48 @@ func TestVfioMetrics(t *testing.T) {
 }
 
 func TestGPUMemory(t *testing.T) {
-	const name = "kubenpu_gpu_memory_allocated_bytes{container=app,namespace=default,pod=pod-a,vendor=nvidia}"
+	const prefix = "kubenpu_gpu_memory_allocated_bytes{container=app,device="
+	const nvidiaName = prefix + ",namespace=default,pod=pod-a,vendor=nvidia}"
+	const amdName = prefix + "0000:01:00.0,namespace=default,pod=pod-a,vendor=amdgpu}"
 
 	c := NewCollector()
-	assertNoMetric(t, gather(t, c), "kubenpu_gpu_memory_allocated_bytes")
+	assertNoMetric(t, gather(t, c), prefix)
 
-	target := GPUMemoryTarget{Container: testTarget("pod-a").Container, Vendor: "nvidia"}
-	c.SetGPUMemory(map[GPUMemoryTarget]uint64{target: 4096})
-	assertMetric(t, gather(t, c), name, 4096)
+	container := testTarget("pod-a").Container
+	nvidia := Target{Container: container, Vendor: "nvidia"}
+	amd := Target{Container: container, Device: "0000:01:00.0", Vendor: "amdgpu"}
+	c.SetGPUMemory("nvidia", map[Target]uint64{nvidia: 4096})
+	c.SetGPUMemory("amdgpu", map[Target]uint64{amd: 8192})
+	assertMetric(t, gather(t, c), nvidiaName, 4096)
+	assertMetric(t, gather(t, c), amdName, 8192)
 
-	c.SetGPUMemory(map[GPUMemoryTarget]uint64{target: 0})
-	assertMetric(t, gather(t, c), name, 0)
+	c.SetGPUMemory("nvidia", map[Target]uint64{nvidia: 0})
+	c.SetGPUMemory("amdgpu", nil)
+	assertMetric(t, gather(t, c), nvidiaName, 0)
+	assertNoMetric(t, gather(t, c), amdName)
 
-	c.SetGPUMemory(nil)
-	assertNoMetric(t, gather(t, c), "kubenpu_gpu_memory_allocated_bytes")
+	c.SetGPUMemory("nvidia", nil)
+	assertNoMetric(t, gather(t, c), prefix)
+}
+
+func TestComputeUnits(t *testing.T) {
+	const busy = "kubenpu_gpu_compute_units_busy{container=app,device=0000:01:00.0,namespace=default,pod=pod-a,vendor=amdgpu}"
+	const total = "kubenpu_gpu_compute_units{device=0000:01:00.0,vendor=amdgpu}"
+
+	c := NewCollector()
+	assertNoMetric(t, gather(t, c), "kubenpu_gpu_compute_units")
+
+	target := Target{Container: testTarget("pod-a").Container, Device: "0000:01:00.0", Vendor: "amdgpu"}
+	c.SetComputeUnits(map[Target]uint64{target: 12}, map[GPU]uint64{{Device: "0000:01:00.0", Vendor: "amdgpu"}: 304})
+	assertMetric(t, gather(t, c), busy, 12)
+	assertMetric(t, gather(t, c), total, 304)
+
+	c.SetComputeUnits(map[Target]uint64{target: 0}, nil)
+	assertMetric(t, gather(t, c), busy, 0)
+	assertNoMetric(t, gather(t, c), total)
+
+	c.SetComputeUnits(nil, nil)
+	assertNoMetric(t, gather(t, c), "kubenpu_gpu_compute_units")
 }
 
 func TestUnreadableCallsSource(t *testing.T) {

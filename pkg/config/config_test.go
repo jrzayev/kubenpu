@@ -64,12 +64,13 @@ func TestLoadVfio(t *testing.T) {
 	}
 }
 
-func TestLoadNvidia(t *testing.T) {
+func TestLoadDriverPaths(t *testing.T) {
 	paths := map[string]struct {
 		fallback string
 		get      func(cfg Config) string
 	}{
 		"KUBENPU_SYSFS_PCI_PATH":    {"/sys/bus/pci/devices", func(cfg Config) string { return cfg.SysfsPciPath }},
+		"KUBENPU_SYSFS_KFD_PATH":    {"/sys/class/kfd/kfd", func(cfg Config) string { return cfg.SysfsKfdPath }},
 		"KUBENPU_SYSFS_MODULE_PATH": {"/sys/module", func(cfg Config) string { return cfg.SysfsModulePath }},
 		"KUBENPU_PROC_NVIDIA_PATH":  {"/proc/driver/nvidia", func(cfg Config) string { return cfg.ProcNvidiaPath }},
 		"KUBENPU_PROC_DEVICES_PATH": {"/proc/devices", func(cfg Config) string { return cfg.ProcDevicesPath }},

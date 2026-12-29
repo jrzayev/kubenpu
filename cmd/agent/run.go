@@ -98,6 +98,12 @@ func (a *agent) stop(srv *metrics.Server) {
 			log.Printf("Error closing nvidia ring buffer reader: %v", err)
 		}
 	}
+
+	if a.amd != nil {
+		if err := a.amd.CloseReaders(); err != nil {
+			log.Printf("Error closing kfd ring buffer reader: %v", err)
+		}
+	}
 }
 
 func (a *agent) processEvents(stopped <-chan struct{}) {
@@ -123,7 +129,7 @@ func (a *agent) processEvents(stopped <-chan struct{}) {
 
 	a.startReaders(&readers, readErrors, enqueue)
 
-	holders, err := snapshotOpenDevices(a.nvidiaNodes.withNodes(a.nodes), a.debug)
+	holders, err := snapshotOpenDevices(a.allNodes(), a.debug)
 	if err != nil {
 		log.Printf("devices open at start not available: %v", err)
 	}
@@ -148,7 +154,7 @@ func (a *agent) processEvents(stopped <-chan struct{}) {
 func (a *agent) newPipeline() *pipeline {
 	p := &pipeline{
 		devices:       a.nodes,
-		nvidia:        a.nvidiaNodes,
+		driverNodes:   a.driverNodes,
 		collector:     a.collector,
 		containerInfo: a.containerInfo,
 		lookupErrors:  newRateLimitedLogger(errorLogInterval),
@@ -184,6 +190,18 @@ func (a *agent) startReaders(readers *sync.WaitGroup, readErrors *rateLimitedLog
 			readEvents(a.nvidia.tracer.ReadEvent, readErrors, func(event loader.Event) {
 				enqueue(queueItem{ioctl: event})
 			})
+		})
+	}
+
+	if a.amd != nil {
+		readers.Go(func() {
+			for read := range a.amd.sources {
+				readers.Go(func() {
+					readEvents(read, readErrors, func(event loader.Event) {
+						enqueue(queueItem{ioctl: event})
+					})
+				})
+			}
 		})
 	}
 }

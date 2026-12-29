@@ -26,6 +26,7 @@ type Config struct {
 	SysfsVfioPath   string
 	SysfsIommuPath  string
 	SysfsPciPath    string
+	SysfsKfdPath    string
 	SysfsModulePath string
 	ProcNvidiaPath  string
 	ProcDevicesPath string
@@ -60,6 +61,7 @@ func Load() Config {
 		SysfsVfioPath:   getEnv("KUBENPU_SYSFS_VFIO_PATH", "/sys/class/vfio"),
 		SysfsIommuPath:  getEnv("KUBENPU_SYSFS_IOMMU_PATH", "/sys/kernel/iommu_groups"),
 		SysfsPciPath:    getEnv("KUBENPU_SYSFS_PCI_PATH", "/sys/bus/pci/devices"),
+		SysfsKfdPath:    getEnv("KUBENPU_SYSFS_KFD_PATH", "/sys/class/kfd/kfd"),
 		SysfsModulePath: getEnv("KUBENPU_SYSFS_MODULE_PATH", "/sys/module"),
 		ProcNvidiaPath:  getEnv("KUBENPU_PROC_NVIDIA_PATH", "/proc/driver/nvidia"),
 		ProcDevicesPath: getEnv("KUBENPU_PROC_DEVICES_PATH", "/proc/devices"),

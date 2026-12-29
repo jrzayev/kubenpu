@@ -22,6 +22,7 @@ type Paths struct {
 	SysfsVfioPath   string
 	SysfsIommuPath  string
 	SysfsPciPath    string
+	SysfsKfdPath    string
 	ProcNvidiaPath  string
 	ProcDevicesPath string
 }
@@ -97,6 +98,10 @@ func discoverDevices(devPath, sysfsPath string, devices map[string]*Device) erro
 		rdev := stat.Rdev
 		major := unix.Major(rdev)
 		minor := unix.Minor(rdev)
+
+		if _, ok := amdgpuPartition(sysfsFullPath); ok {
+			continue
+		}
 
 		uevent, err := ReadUevent(sysfsFullPath)
 		if err != nil {

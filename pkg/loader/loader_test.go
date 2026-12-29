@@ -25,6 +25,28 @@ func TestBPFTypeSizes(t *testing.T) {
 	}
 }
 
+func TestDecodeEvent(t *testing.T) {
+	raw := bpfEvent{
+		Timestamp: 1, CgroupId: 2, DurationNs: 3, AllocBytes: 4, Tgid: 5, Cmd: 6, Minor: 255, Ret: -22, Major: 195, Kind: 2,
+	}
+	sample := unsafe.Slice((*byte)(unsafe.Pointer(&raw)), unsafe.Sizeof(raw))
+
+	got, err := DecodeEvent(sample)
+	if err != nil {
+		t.Fatalf("DecodeEvent() error = %v", err)
+	}
+	want := Event{
+		Timestamp: 1, CgroupID: 2, DurationNs: 3, AllocBytes: 4, TGID: 5, Cmd: 6, Minor: 255, Ret: -22, Major: 195, Kind: 2,
+	}
+	if got != want {
+		t.Errorf("DecodeEvent() = %+v, want %+v", got, want)
+	}
+
+	if _, err = DecodeEvent(sample[:len(sample)-1]); err == nil {
+		t.Error("DecodeEvent(short sample) error = nil, want error")
+	}
+}
+
 func TestCloseWithoutLoad(t *testing.T) {
 	l := &Loader{}
 

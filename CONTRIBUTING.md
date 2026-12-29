@@ -38,7 +38,7 @@ away.
 
 ```shell
 make build
-GOOS=linux GOARCH=amd64 go build -o bin/ ./hack/vfiotest ./hack/nvidiatest
+GOOS=linux GOARCH=amd64 go build -o bin/ ./hack/vfiotest ./hack/nvidiatest ./hack/kfdtest
 ```
 
 Give the VM an IOMMU and two test devices of QEMU: `edu` has one MSI vector,
@@ -50,7 +50,7 @@ Give the VM an IOMMU and two test devices of QEMU: `edu` has one MSI vector,
 ```
 
 Copy the repository into the VM and run the tests there as root, in the
-repository folder. Both programs start the agent, use the device, compare the
+repository folder. All programs start the agent, use the device, compare the
 metrics and fail when a number is wrong.
 
 VFIO:
@@ -73,6 +73,24 @@ the running kernel:
 make -C hack/nvidiatest/driver
 bin/nvidiatest -modules hack/nvidiatest/driver -agent bin/agent
 ```
+
+AMD compute (`/dev/kfd`), also with a stub module. It uses every `edu` device as
+a GPU, so take the device back from VFIO first:
+
+```shell
+path=/sys/bus/pci/devices/0000:00:04.0
+echo > "$path/driver_override"
+[ ! -e "$path/driver" ] || echo 0000:00:04.0 > "$path/driver/unbind"
+
+modprobe drm
+make -C hack/kfdtest/driver
+bin/kfdtest -modules hack/kfdtest/driver -agent bin/agent
+rmmod amdgpu
+bin/kfdtest -modules hack/kfdtest/driver -agent bin/agent -partitions 4
+```
+
+Add a second `-device edu` to test two GPUs. Add `-device ati-vga` to test a
+driver that is loaded after the agent.
 
 ### DRM and LSM
 

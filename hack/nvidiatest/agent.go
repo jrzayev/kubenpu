@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
-	"time"
 
 	"github.com/jrzayev/kubenpu/hack/internal/testagent"
 )
@@ -48,21 +46,6 @@ func readSample(metrics string) (sample, error) {
 
 	return sample{memory: memory, bytes: allocated, allocs: allocs, errors: failed},
 		errors.Join(memoryErr, bytesErr, allocsErr, failedErr)
-}
-
-func (a *agent) waitForLog(ctx context.Context, text string, count int) error {
-	deadline := time.Now().Add(testagent.CheckTimeout)
-
-	for strings.Count(a.Output(), text) != count {
-		if ctx.Err() != nil || time.Now().After(deadline) {
-			return fmt.Errorf("agent logged %q %d times, want %d\n%s",
-				text, strings.Count(a.Output(), text), count, a.Output())
-		}
-		testagent.Hold(ctx, testagent.PollInterval)
-	}
-
-	fmt.Printf("ok   agent logged %q %d times\n", text, count)
-	return nil
 }
 
 func (a *agent) checkCalls(ctx context.Context, name string) error {

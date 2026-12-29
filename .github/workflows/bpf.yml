@@ -46,6 +46,8 @@ jobs:
             -I bpf -c bpf/vfio.bpf.c -o /tmp/vfio.bpf.o
           clang -target bpf -D__TARGET_ARCH_x86 -O2 -g \
             -I bpf -c bpf/nvidia.bpf.c -o /tmp/nvidia.bpf.o
+          clang -target bpf -D__TARGET_ARCH_x86 -O2 -g \
+            -I bpf -c bpf/kfd.bpf.c -o /tmp/kfd.bpf.o
 
       - name: check struct event layout
         run: |
@@ -56,4 +58,4 @@ jobs:
       - name: generated bindings are up to date
         run: |
           go generate ./...
-          git diff --exit-code pkg/loader/bpf_x86_bpfel.go pkg/jobtrace/ivpu_x86_bpfel.go pkg/jobtrace/ivpufence_x86_bpfel.go pkg/jobtrace/i915_x86_bpfel.go pkg/openfiles/bpf_x86_bpfel.go pkg/sched/bpf_x86_bpfel.go pkg/lsm/bpf_x86_bpfel.go pkg/vfio/bpf_x86_bpfel.go pkg/nvidia/bpf_x86_bpfel.go
+          git diff --exit-code pkg/loader/bpf_x86_bpfel.go pkg/jobtrace/ivpu_x86_bpfel.go pkg/jobtrace/ivpufence_x86_bpfel.go pkg/jobtrace/i915_x86_bpfel.go pkg/openfiles/bpf_x86_bpfel.go pkg/sched/bpf_x86_bpfel.go pkg/lsm/bpf_x86_bpfel.go pkg/vfio/bpf_x86_bpfel.go pkg/nvidia/bpf_x86_bpfel.go pkg/kfd/bpf_x86_bpfel.go

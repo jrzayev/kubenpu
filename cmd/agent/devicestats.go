@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,11 +26,18 @@ type deviceStatsReader struct {
 	cached  []metrics.DeviceStats
 }
 
-func newDeviceStatsReader(devices []statsDevice) *deviceStatsReader {
-	return &deviceStatsReader{
-		devices: devices,
-		errors:  newRateLimitedLogger(errorLogInterval),
-	}
+func newDeviceStatsReader() *deviceStatsReader {
+	return &deviceStatsReader{errors: newRateLimitedLogger(errorLogInterval)}
+}
+
+func (r *deviceStatsReader) add(device statsDevice) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.devices = slices.DeleteFunc(r.devices, func(d statsDevice) bool {
+		return d.device.PciAddress == device.device.PciAddress
+	})
+	r.devices = append(r.devices, device)
 }
 
 func (r *deviceStatsReader) Read() []metrics.DeviceStats {

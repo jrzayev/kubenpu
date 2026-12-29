@@ -63,7 +63,7 @@ type vfioTrace struct {
 	calls   *traceAggregator
 	vendors map[string]string
 	usage   map[vfioUse]*vfioUsage
-	memory  processMemory
+	memory  processMemory[uint32]
 }
 
 func vfioTraceDevices(devices []discovery.Device) []discovery.Device {
@@ -78,7 +78,7 @@ func newVfioTrace(source vfioSource, calls *traceAggregator, devices []discovery
 		calls:   calls,
 		vendors: make(map[string]string, len(devices)),
 		usage:   make(map[vfioUse]*vfioUsage),
-		memory:  make(processMemory),
+		memory:  make(processMemory[uint32]),
 	}
 
 	for _, d := range devices {

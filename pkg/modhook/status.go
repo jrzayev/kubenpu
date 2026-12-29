@@ -1,4 +1,4 @@
-package nvidia
+package modhook
 
 import (
 	"errors"
@@ -7,38 +7,37 @@ import (
 	"github.com/cilium/ebpf"
 )
 
-const configMapName = "nvidia_config"
-
 type Status struct {
 	Function string
 	Expected HookType
 	InUse    HookType
 }
 
-func ReadStatus(modulePath string) ([]Status, error) {
-	active, err := activeHooks()
+func ReadStatus(modulePath, name string, modules []Module) ([]Status, error) {
+	active, err := activeHooks(name + configMapSuffix)
 	if err != nil {
 		active = nil
 	}
 
 	var result []Status
 	for _, m := range modules {
-		if _, merr := readModule(modulePath, m.name); merr != nil {
-			if errors.Is(merr, fs.ErrNotExist) {
-				continue
-			}
+		state, merr := readModule(modulePath, m.Name)
+		if errors.Is(merr, fs.ErrNotExist) {
+			continue
+		}
+		if merr != nil {
 			return nil, merr
 		}
 
-		expected, eerr := expectedHooks(m)
+		expected, eerr := expectedHooks(m, state.builtIn)
 		if eerr != nil {
 			return nil, eerr
 		}
 
-		for i, h := range m.handlers {
-			status := Status{Function: h.ioctl, Expected: expected[i]}
+		for i, h := range m.Handlers {
+			status := Status{Function: h.Ioctl, Expected: expected[i]}
 			if active != nil {
-				status.InUse = HookType(active[h.index])
+				status.InUse = HookType(active[h.Index])
 			}
 			result = append(result, status)
 		}
@@ -47,25 +46,25 @@ func ReadStatus(modulePath string) ([]Status, error) {
 	return result, nil
 }
 
-func expectedHooks(m module) ([]HookType, error) {
-	if hasModuleBTF(m.name) {
-		exists, err := moduleBTFSymbols(m.name)
+func expectedHooks(m Module, builtIn bool) ([]HookType, error) {
+	if hasBTF(m.Name, builtIn) {
+		exists, err := btfSymbols(m.Name, builtIn)
 		if err != nil {
 			return nil, err
 		}
 		if _, missing := availableHandlers(m, exists); len(missing) == 0 {
-			return repeatHook(HookFentry, len(m.handlers)), nil
+			return repeatHook(HookFentry, len(m.Handlers)), nil
 		}
 	}
 
-	exists, err := moduleSymbols(m.name)
+	exists, err := kernelSymbols(m.Name, builtIn)
 	if err != nil {
 		return nil, err
 	}
 
-	hooks := repeatHook(HookNone, len(m.handlers))
-	for i, h := range m.handlers {
-		if exists(h.ioctl) {
+	hooks := repeatHook(HookNone, len(m.Handlers))
+	for i, h := range m.Handlers {
+		if exists(h.Ioctl) {
 			hooks[i] = HookKprobe
 		}
 	}
@@ -82,7 +81,7 @@ func repeatHook(hookType HookType, count int) []HookType {
 	return hooks
 }
 
-func activeHooks() ([]uint32, error) {
+func activeHooks(configMap string) ([]uint32, error) {
 	var active []uint32
 
 	for id := ebpf.MapID(0); ; {
@@ -95,7 +94,7 @@ func activeHooks() ([]uint32, error) {
 		}
 		id = next
 
-		settings, err := readSettings(id)
+		settings, err := readSettings(id, configMap)
 		if err != nil || settings == nil {
 			continue
 		}
@@ -118,7 +117,7 @@ func mergeHooks(active, hooks []uint32) []uint32 {
 	return active
 }
 
-func readSettings(id ebpf.MapID) (*bpfNvidiaSettings, error) {
+func readSettings(id ebpf.MapID, configMap string) (*Settings, error) {
 	m, err := ebpf.NewMapFromID(id)
 	if err != nil {
 		return nil, err
@@ -126,11 +125,11 @@ func readSettings(id ebpf.MapID) (*bpfNvidiaSettings, error) {
 	defer func() { _ = m.Close() }()
 
 	info, err := m.Info()
-	if err != nil || info.Name != configMapName {
+	if err != nil || info.Name != configMap {
 		return nil, err
 	}
 
-	var settings bpfNvidiaSettings
+	var settings Settings
 	if err = m.Lookup(uint32(0), &settings); err != nil {
 		return nil, err
 	}

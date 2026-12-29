@@ -6,6 +6,7 @@ import (
 	"log"
 
 	"github.com/cilium/ebpf"
+	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
 )
@@ -250,22 +251,12 @@ func (t *Tracer) deleteDead(s memoryState, readNs uint64) error {
 	return errors.Join(errs...)
 }
 
-func (t *Tracer) tracksMemory() bool {
-	for _, m := range t.modules {
-		if m.hooks != nil && m.hooks.tracksRelease() {
-			return true
-		}
-	}
-
-	return false
-}
-
 func (t *Tracer) Memory() (Memory, error) {
-	if !t.tracksMemory() {
+	if !tracksRelease(t.Handlers()) {
 		return Memory{}, ErrMemoryNotTracked
 	}
 
-	readNs, err := clockNs(unix.CLOCK_MONOTONIC)
+	readNs, err := modhook.ClockNs(unix.CLOCK_MONOTONIC)
 	if err != nil {
 		return Memory{}, err
 	}
@@ -302,7 +293,7 @@ func (t *Tracer) clearMemory() error {
 }
 
 func (t *Tracer) seed() error {
-	holders, err := t.opts.Snapshot()
+	holders, err := t.snapshot()
 	if err != nil {
 		log.Printf("nvidia: devices open before the hooks not available, GPU memory of older containers is unknown: %v", err)
 		return t.setKnownSince()
@@ -325,7 +316,7 @@ func (t *Tracer) seed() error {
 		return nil
 	}
 
-	if holders, err = t.opts.Snapshot(); err != nil {
+	if holders, err = t.snapshot(); err != nil {
 		return fmt.Errorf("failed to read open nvidia devices again: %w", err)
 	}
 
@@ -346,11 +337,10 @@ func (t *Tracer) deleteClosed(added map[uint64]bpfNvidiaFile, holders []openfile
 }
 
 func (t *Tracer) setKnownSince() error {
-	now, err := clockNs(unix.CLOCK_BOOTTIME)
+	now, err := modhook.ClockNs(unix.CLOCK_BOOTTIME)
 	if err != nil {
 		return err
 	}
 
-	t.settings.KnownSinceNs = now
-	return t.updateSettings()
+	return t.SetKnownSince(now)
 }

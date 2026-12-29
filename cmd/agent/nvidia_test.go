@@ -86,19 +86,19 @@ func addGPU(t *testing.T, paths discovery.Paths, address string, minor int) {
 	writeFile(t, filepath.Join(paths.ProcNvidiaPath, "gpus", address, "information"), fmt.Sprintf("Device Minor: \t %d\n", minor))
 }
 
-func nvidiaNodes(d *nvidiaDevices) map[deviceNode]string {
+func nodeNames(d *driverNodes) map[deviceNode]string {
 	nodes := make(map[deviceNode]string)
-	for node, device := range d.withNodes(map[deviceNode]deviceMeta{}) {
+	for node, device := range d.all() {
 		nodes[node] = device.pciAddress
 	}
 
 	return nodes
 }
 
-func wantNodes(t *testing.T, when string, d *nvidiaDevices, access fakeAccess, want map[deviceNode]string) {
+func wantNodes(t *testing.T, when string, d *driverNodes, access fakeAccess, want map[deviceNode]string) {
 	t.Helper()
 
-	if got := nvidiaNodes(d); !maps.Equal(got, want) {
+	if got := nodeNames(d); !maps.Equal(got, want) {
 		t.Errorf("%s: nodes = %v, want %v", when, got, want)
 	}
 	if len(access) != len(want) {
@@ -125,40 +125,40 @@ func TestNvidiaDevices(t *testing.T) {
 	for node := range d.nodes {
 		access[node] = true
 	}
-	wantNodes(t, "no driver", d, access, map[deviceNode]string{control: "nvidiactl"})
+	wantNodes(t, "no driver", &d.driverNodes, access, map[deviceNode]string{control: "nvidiactl"})
 
 	addGPU(t, paths, gpuAddress, 0)
 	setUvmMajor(t, paths, 511)
 	d.refreshIfChanged()
 	loaded := map[deviceNode]string{control: "nvidiactl", gpu: gpuAddress, {major: 511}: "nvidia-uvm"}
-	wantNodes(t, "driver loaded", d, access, loaded)
+	wantNodes(t, "driver loaded", &d.driverNodes, access, loaded)
 
 	setUvmMajor(t, paths, 510)
 	d.refreshIfChanged()
-	wantNodes(t, "same GPUs", d, access, loaded)
+	wantNodes(t, "same GPUs", &d.driverNodes, access, loaded)
 
 	d.refresh()
 	delete(loaded, deviceNode{major: 511})
 	loaded[deviceNode{major: 510}] = "nvidia-uvm"
-	wantNodes(t, "uvm loaded again", d, access, loaded)
+	wantNodes(t, "uvm loaded again", &d.driverNodes, access, loaded)
 
 	addGPU(t, paths, otherGPUAddress, 1)
 	d.refreshIfChanged()
 	loaded[otherGPU] = otherGPUAddress
-	wantNodes(t, "second GPU", d, access, loaded)
+	wantNodes(t, "second GPU", &d.driverNodes, access, loaded)
 
 	d.set([]discovery.Device{{DriverName: "nvidia", PciAddress: gpuAddress, Nodes: []discovery.Node{
 		{Major: 195, Minor: 0}, {Major: 226, Minor: 1},
 	}}, {DriverName: "i915", PciAddress: "0000:00:02.0", Nodes: []discovery.Node{{Major: 226}}}})
 	loaded[drm] = gpuAddress
-	wantNodes(t, "DRM node", d, access, loaded)
+	wantNodes(t, "DRM node", &d.driverNodes, access, loaded)
 
 	setUvmMajor(t, paths, 0)
 	if err := os.RemoveAll(paths.ProcNvidiaPath); err != nil {
 		t.Fatalf("RemoveAll() error = %v", err)
 	}
 	d.refresh()
-	wantNodes(t, "driver unloaded", d, access, map[deviceNode]string{
+	wantNodes(t, "driver unloaded", &d.driverNodes, access, map[deviceNode]string{
 		control: "nvidiactl", gpu: gpuAddress, otherGPU: otherGPUAddress,
 	})
 
@@ -173,20 +173,36 @@ func TestNvidiaDevices(t *testing.T) {
 	}
 }
 
-func TestNoNvidiaDevices(t *testing.T) {
-	var d *nvidiaDevices
-	static := map[deviceNode]deviceMeta{{major: 226}: {pciAddress: "0000:00:02.0", vendor: "i915"}}
+func TestAllNodes(t *testing.T) {
+	intel := deviceMeta{pciAddress: "0000:00:02.0", vendor: "i915"}
+	old := deviceMeta{pciAddress: "0000:66:00.0", vendor: "amdgpu"}
+	gpu := deviceMeta{pciAddress: gpuAddress, vendor: "amdgpu"}
+	a := &agent{nodes: map[deviceNode]deviceMeta{{major: 226}: intel, {major: 226, minor: 1}: old}}
 
-	if got := d.withNodes(static); !maps.Equal(got, static) {
-		t.Errorf("withNodes() = %v, want %v", got, static)
-	}
-	if device, ok := d.get(deviceNode{major: 195}); ok {
-		t.Errorf("get() = %v, want nothing", device)
+	if got := a.allNodes(); !maps.Equal(got, a.nodes) {
+		t.Errorf("without drivers: allNodes() = %v, want %v", got, a.nodes)
 	}
 
-	var m *nvidiaMonitor
-	if m.usable() {
-		t.Error("usable() = true, want false")
+	a.driverNodes = []*driverNodes{{}, {nodes: map[deviceNode]deviceMeta{{major: 226, minor: 1}: gpu}}}
+	want := map[deviceNode]deviceMeta{{major: 226}: intel, {major: 226, minor: 1}: gpu}
+	if got := a.allNodes(); !maps.Equal(got, want) {
+		t.Errorf("allNodes() = %v, want %v", got, want)
+	}
+
+	p := a.newPipeline()
+	for node, device := range want {
+		if got, ok := p.device(node); !ok || got != device {
+			t.Errorf("device(%v) = %v, %v, want %v", node, got, ok, device)
+		}
+	}
+	if device, ok := p.device(deviceNode{major: 195}); ok {
+		t.Errorf("device() = %v, want nothing", device)
+	}
+
+	var nvidiaTracer *nvidiaMonitor
+	var amdTracer *amdMonitor
+	if nvidiaTracer.usable() || amdTracer.usable() {
+		t.Error("usable() = true without a driver, want false")
 	}
 }
 
@@ -195,8 +211,9 @@ func TestPipelineNvidia(t *testing.T) {
 	addGPU(t, paths, gpuAddress, 3)
 
 	p := newTestPipeline(podmap.ContainerInfo{Namespace: "ns", PodName: "pod", ContainerName: "app"}, nil)
-	p.nvidia = newNvidiaDevices(paths, p.collector, nil)
-	p.nvidia.refresh()
+	devices := newNvidiaDevices(paths, p.collector, nil)
+	devices.refresh()
+	p.driverNodes = []*driverNodes{&devices.driverNodes}
 
 	for _, event := range []loader.Event{
 		{Major: 195, Minor: 255, Kind: uint8(hw.KindAlloc), AllocBytes: 4096},
@@ -254,7 +271,7 @@ func TestNvidiaReader(t *testing.T) {
 	memory := func() map[string]float64 {
 		got := make(map[string]float64)
 		for name, value := range gatherValues(t, collector) {
-			if pod, ok := strings.CutPrefix(name, "kubenpu_gpu_memory_allocated_bytes{container=app,namespace=ns,pod="); ok {
+			if pod, ok := strings.CutPrefix(name, "kubenpu_gpu_memory_allocated_bytes{container=app,device=,namespace=ns,pod="); ok {
 				got[strings.TrimSuffix(pod, ",vendor=nvidia}")] = value
 			}
 		}

@@ -450,11 +450,15 @@ func TestDeviceStatsReader(t *testing.T) {
 	unsupported := &fakeStatsVendor{err: hw.ErrNotSupported}
 	failing := &fakeStatsVendor{err: errors.New("read failed")}
 
-	r := newDeviceStatsReader([]statsDevice{
-		{device: discovery.Device{PciAddress: "a"}, vendor: ok},
+	r := newDeviceStatsReader()
+	for _, device := range []statsDevice{
+		{device: discovery.Device{PciAddress: "a"}, vendor: failing},
 		{device: discovery.Device{PciAddress: "b"}, vendor: unsupported},
 		{device: discovery.Device{PciAddress: "c"}, vendor: failing},
-	})
+		{device: discovery.Device{PciAddress: "a"}, vendor: ok},
+	} {
+		r.add(device)
+	}
 
 	for range 2 {
 		got := r.Read()

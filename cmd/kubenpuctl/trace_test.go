@@ -242,7 +242,7 @@ func TestDrmTraceDevices(t *testing.T) {
 func TestTraceWithoutDevices(t *testing.T) {
 	tests := map[bool]string{
 		false: "no supported devices found, use --all to trace devices without a vendor",
-		true:  "no DRM, accel, NVIDIA or VFIO devices found",
+		true:  "no DRM, accel, NVIDIA, AMD compute or VFIO devices found",
 	}
 
 	for all, want := range tests {
@@ -317,7 +317,7 @@ func TestMemorySize(t *testing.T) {
 }
 
 func TestProcessMemoryUpdate(t *testing.T) {
-	memory := make(processMemory)
+	memory := make(processMemory[uint32])
 
 	steps := []struct {
 		current map[uint32]memorySize

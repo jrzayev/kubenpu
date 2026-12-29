@@ -1,4 +1,4 @@
-package nvidia
+package modhook
 
 import (
 	"bufio"
@@ -10,14 +10,19 @@ import (
 
 const kallsymsPath = "/proc/kallsyms"
 
-func moduleSymbols(name string) (func(symbol string) bool, error) {
+func kernelSymbols(name string, builtIn bool) (func(symbol string) bool, error) {
 	file, err := os.Open(kallsymsPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read symbols of module %s: %w", name, err)
 	}
 	defer func() { _ = file.Close() }()
 
-	symbols, err := parseSymbols(file, name)
+	module := name
+	if builtIn {
+		module = ""
+	}
+
+	symbols, err := parseSymbols(file, module)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read symbols of module %s: %w", name, err)
 	}
@@ -30,7 +35,11 @@ func moduleSymbols(name string) (func(symbol string) bool, error) {
 
 func parseSymbols(r io.Reader, module string) (map[string]struct{}, error) {
 	symbols := make(map[string]struct{})
-	suffix := "[" + module + "]"
+
+	suffix, columns := "["+module+"]", 4
+	if module == "" {
+		suffix, columns = "", 3
+	}
 
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
@@ -39,7 +48,7 @@ func parseSymbols(r io.Reader, module string) (map[string]struct{}, error) {
 		}
 
 		fields := strings.Fields(scanner.Text())
-		if len(fields) == 4 && strings.EqualFold(fields[1], "t") {
+		if len(fields) == columns && strings.EqualFold(fields[1], "t") {
 			symbols[fields[2]] = struct{}{}
 		}
 	}

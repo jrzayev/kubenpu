@@ -9,8 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/cilium/ebpf"
-	"github.com/jrzayev/kubenpu/pkg/loader"
+	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
 )
@@ -25,30 +24,35 @@ const (
 	testCgroup    = 100
 )
 
-func newMapsTracer(t *testing.T, snapshot func() ([]openfiles.Holder, error)) *Tracer {
+func newTestTracer(t *testing.T, snapshot func() ([]openfiles.Holder, error)) *Tracer {
 	t.Helper()
 
 	if os.Geteuid() != 0 {
-		t.Skip("requires root to create eBPF maps")
+		t.Skip("requires root to load eBPF programs")
 	}
 
-	spec, err := loadBpf()
+	tracer, err := New(Options{ModulePath: t.TempDir(), Changed: func() {}, Snapshot: snapshot})
 	if err != nil {
-		t.Fatalf("loadBpf() error = %v", err)
-	}
-	spec.Programs = nil
-
-	tracer := &Tracer{opts: Options{Snapshot: snapshot}}
-	if err = spec.LoadAndAssign(&tracer.objs.bpfMaps, nil); err != nil {
-		t.Fatalf("LoadAndAssign() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	t.Cleanup(func() {
-		if cerr := tracer.objs.Close(); cerr != nil {
+		if cerr := tracer.Close(); cerr != nil {
 			t.Errorf("Close() error = %v", cerr)
 		}
 	})
 
 	return tracer
+}
+
+func readSettings(t *testing.T, tracer *Tracer) modhook.Settings {
+	t.Helper()
+
+	var settings modhook.Settings
+	if err := tracer.objs.NvidiaConfig.Lookup(uint32(0), &settings); err != nil {
+		t.Fatalf("Lookup() error = %v", err)
+	}
+
+	return settings
 }
 
 func testState() memoryState {
@@ -116,8 +120,7 @@ func TestBPFTypeSizes(t *testing.T) {
 		got  uintptr
 		want uintptr
 	}{
-		{"event", unsafe.Sizeof(bpfEvent{}), 56},
-		{"nvidia_settings", unsafe.Sizeof(bpfNvidiaSettings{}), 16},
+		{"module_settings", unsafe.Sizeof(bpfModuleSettings{}), unsafe.Sizeof(modhook.Settings{})},
 		{"nvidia_file", unsafe.Sizeof(bpfNvidiaFile{}), 24},
 		{"nvidia_process", unsafe.Sizeof(bpfNvidiaProcess{}), 24},
 		{"nvidia_client", unsafe.Sizeof(bpfNvidiaClient{}), 48},
@@ -129,28 +132,6 @@ func TestBPFTypeSizes(t *testing.T) {
 		if tt.got != tt.want {
 			t.Errorf("sizeof(%s) = %d, want %d", tt.name, tt.got, tt.want)
 		}
-	}
-}
-
-func TestDecodeEvent(t *testing.T) {
-	raw := bpfEvent{
-		Timestamp: 1, CgroupId: 2, DurationNs: 3, AllocBytes: 4, Tgid: 5, Cmd: 6, Minor: 255, Ret: -22, Major: 195, Kind: 2,
-	}
-	sample := unsafe.Slice((*byte)(unsafe.Pointer(&raw)), unsafe.Sizeof(raw))
-
-	got, err := decodeEvent(sample)
-	if err != nil {
-		t.Fatalf("decodeEvent() error = %v", err)
-	}
-	want := loader.Event{
-		Timestamp: 1, CgroupID: 2, DurationNs: 3, AllocBytes: 4, TGID: 5, Cmd: 6, Minor: 255, Ret: -22, Major: 195, Kind: 2,
-	}
-	if got != want {
-		t.Errorf("decodeEvent() = %+v, want %+v", got, want)
-	}
-
-	if _, err = decodeEvent(sample[:len(sample)-1]); err == nil {
-		t.Error("decodeEvent(short sample) error = nil, want error")
 	}
 }
 
@@ -283,15 +264,6 @@ func TestAllocated(t *testing.T) {
 	}
 }
 
-func TestKprobeOnly(t *testing.T) {
-	tracer := &Tracer{opts: Options{KprobeOnly: true}}
-
-	set, reason, err := tracer.attachFentry(&tracedModule{module: modules[0]})
-	if set != nil || reason == "" || err != nil {
-		t.Errorf("attachFentry() = %v, %q, %v, want no hooks and a reason", set, reason, err)
-	}
-}
-
 func TestUnknownString(t *testing.T) {
 	seen := make(map[string]Unknown)
 
@@ -305,36 +277,9 @@ func TestUnknownString(t *testing.T) {
 }
 
 func TestMemoryNotTracked(t *testing.T) {
-	tracer := &Tracer{modules: []*tracedModule{{module: modules[0]}}}
+	tracer := &Tracer{Tracer: &modhook.Tracer{}}
 	if _, err := tracer.Memory(); !errors.Is(err, ErrMemoryNotTracked) {
 		t.Errorf("Memory() error = %v, want %v", err, ErrMemoryNotTracked)
-	}
-
-	h := modules[0].handlers[0]
-	h.release = ""
-	tracer.modules[0].hooks = &hookSet{handlers: []handler{h}}
-	if _, err := tracer.Memory(); !errors.Is(err, ErrMemoryNotTracked) {
-		t.Errorf("Memory() without a close hook error = %v, want %v", err, ErrMemoryNotTracked)
-	}
-}
-
-func TestConflict(t *testing.T) {
-	official := &tracedModule{module: modules[0]}
-	uvm := &tracedModule{module: modules[1]}
-	other := &tracedModule{module: modules[2]}
-	tracer := &Tracer{modules: []*tracedModule{official, uvm, other}}
-
-	if got := tracer.conflict(other); got != "" {
-		t.Errorf("conflict(nothing traced) = %q, want none", got)
-	}
-
-	official.hooks = &hookSet{hookType: HookKprobe, handlers: official.handlers}
-	tracer.settings.Hooks[handlerRM] = uint32(HookKprobe)
-	if got := tracer.conflict(other); got != "nvidia" {
-		t.Errorf("conflict(nvidia traced) = %q, want nvidia", got)
-	}
-	if got := tracer.conflict(uvm); got != "" {
-		t.Errorf("conflict(nvidia_uvm) = %q, want none", got)
 	}
 }
 
@@ -349,7 +294,7 @@ func TestCloseWithoutLoad(t *testing.T) {
 }
 
 func TestDeleteEntry(t *testing.T) {
-	tracer := newMapsTracer(t, nil)
+	tracer := newTestTracer(t, nil)
 	files := tracer.objs.NvidiaFiles
 	read := bpfNvidiaFile{CreatedNs: 1, Tgid: 7}
 	newer := bpfNvidiaFile{CreatedNs: 2, Tgid: 8}
@@ -391,7 +336,7 @@ func TestDeleteDead(t *testing.T) {
 	recent := bpfNvidiaObjectKey{ClientCreatedNs: 30, Client: deadClient, Object: testDevice}
 	s.objects[recent] = bpfNvidiaObject{CreatedNs: 1000, ParentCreatedNs: 30}
 
-	tracer := newMapsTracer(t, nil)
+	tracer := newTestTracer(t, nil)
 	fillMaps(t, tracer, s)
 	if err := tracer.deleteDead(readState(t, tracer), 1000); err != nil {
 		t.Fatalf("deleteDead() error = %v", err)
@@ -420,7 +365,7 @@ func TestSeed(t *testing.T) {
 	}
 
 	calls := 0
-	tracer := newMapsTracer(t, func() ([]openfiles.Holder, error) {
+	tracer := newTestTracer(t, func() ([]openfiles.Holder, error) {
 		calls++
 		if calls == 1 {
 			return []openfiles.Holder{holder(stays), holder(closed), holder(tracked)}, nil
@@ -440,77 +385,23 @@ func TestSeed(t *testing.T) {
 	if got := readState(t, tracer).files; !maps.Equal(got, want) {
 		t.Errorf("files = %+v, want %+v", got, want)
 	}
-	if tracer.settings.KnownSinceNs != 0 {
-		t.Errorf("known since = %d, want 0", tracer.settings.KnownSinceNs)
+	if settings := readSettings(t, tracer); settings.KnownSinceNs != 0 {
+		t.Errorf("known since = %d, want 0", settings.KnownSinceNs)
 	}
 }
 
 func TestSeedWithoutSnapshot(t *testing.T) {
-	before, err := clockNs(unix.CLOCK_BOOTTIME)
+	before, err := modhook.ClockNs(unix.CLOCK_BOOTTIME)
 	if err != nil {
-		t.Fatalf("clockNs() error = %v", err)
+		t.Fatalf("ClockNs() error = %v", err)
 	}
 
-	tracer := newMapsTracer(t, func() ([]openfiles.Holder, error) { return nil, errors.New("no host PID namespace") })
+	tracer := newTestTracer(t, func() ([]openfiles.Holder, error) { return nil, errors.New("no host PID namespace") })
 	if err = tracer.seed(); err != nil {
 		t.Fatalf("seed() error = %v", err)
 	}
 
-	var settings bpfNvidiaSettings
-	if err = tracer.objs.NvidiaConfig.Lookup(uint32(0), &settings); err != nil {
-		t.Fatalf("Lookup() error = %v", err)
-	}
-	if settings.KnownSinceNs < before {
+	if settings := readSettings(t, tracer); settings.KnownSinceNs < before {
 		t.Errorf("known since = %d, want at least %d", settings.KnownSinceNs, before)
-	}
-}
-
-func TestCounters(t *testing.T) {
-	tracer := newMapsTracer(t, nil)
-
-	possible, err := ebpf.PossibleCPU()
-	if err != nil {
-		t.Fatalf("PossibleCPU() error = %v", err)
-	}
-	for key := range uint32(3) {
-		values := make([]uint64, possible)
-		for cpu := range values {
-			values[cpu] = uint64(key) + 1
-		}
-		if err = tracer.objs.NvidiaCounters.Put(key, values); err != nil {
-			t.Fatalf("Put() error = %v", err)
-		}
-	}
-
-	for name, read := range map[string]func() (uint64, error){"dropped": tracer.DroppedEvents, "unreadable": tracer.UnreadableCalls} {
-		want := uint64(possible) * map[string]uint64{"dropped": 1, "unreadable": 2}[name]
-		if got, rerr := read(); rerr != nil || got != want {
-			t.Errorf("%s = %d, %v, want %d", name, got, rerr, want)
-		}
-	}
-}
-
-func TestMergeHooks(t *testing.T) {
-	none, fentry, kprobe := uint32(HookNone), uint32(HookFentry), uint32(HookKprobe)
-
-	tests := []struct {
-		name   string
-		active []uint32
-		hooks  []uint32
-		want   []uint32
-	}{
-		{"first tracer", nil, []uint32{kprobe, none}, []uint32{kprobe, none}},
-		{"agent after trace", []uint32{kprobe, kprobe}, []uint32{fentry, none}, []uint32{fentry, kprobe}},
-		{"trace after agent", []uint32{fentry, none}, []uint32{kprobe, kprobe}, []uint32{fentry, kprobe}},
-		{"both use kprobes", []uint32{kprobe, kprobe}, []uint32{kprobe, kprobe}, []uint32{kprobe, kprobe}},
-		{"idle tracer", []uint32{fentry, kprobe}, []uint32{none, none}, []uint32{fentry, kprobe}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := mergeHooks(tt.active, tt.hooks); !slices.Equal(got, tt.want) {
-				t.Errorf("mergeHooks() = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }

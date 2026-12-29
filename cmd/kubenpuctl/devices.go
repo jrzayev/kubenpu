@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -25,6 +24,7 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/tpu"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/vfio"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/xe"
+	"github.com/jrzayev/kubenpu/pkg/kfd"
 	"github.com/jrzayev/kubenpu/pkg/nvidia"
 	"github.com/spf13/cobra"
 )
@@ -39,6 +39,7 @@ var discoveryPaths = discovery.Paths{
 	SysfsVfioPath:   "/sys/class/vfio",
 	SysfsIommuPath:  "/sys/kernel/iommu_groups",
 	SysfsPciPath:    "/sys/bus/pci/devices",
+	SysfsKfdPath:    "/sys/class/kfd/kfd",
 	ProcNvidiaPath:  "/proc/driver/nvidia",
 	ProcDevicesPath: "/proc/devices",
 }
@@ -65,27 +66,30 @@ func formatNodes(nodes []discovery.Node) string {
 	return strings.Join(numbers, ",")
 }
 
-func nvidiaHook(modulePath string) (string, error) {
-	hooks, err := nvidia.ReadStatus(modulePath)
-	if err != nil {
-		return "", err
+func readHooks(devices []discovery.Device, modulePath string) (map[string]string, error) {
+	hooks := make(map[string]string)
+
+	for _, device := range devices {
+		var err error
+		switch {
+		case device.IsNvidia():
+			hooks[device.PciAddress], err = hookLabel(modulePath, nvidia.ReadStatus)
+		case device.PciAddress == discovery.Kfd:
+			hooks[device.PciAddress], err = hookLabel(modulePath, kfd.ReadStatus)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	switch {
-	case len(hooks) == 0:
-		return nvidia.HookNone.String(), nil
-	case hooks[0].InUse != nvidia.HookNone:
-		return hooks[0].InUse.String(), nil
-	}
-
-	return hooks[0].Expected.String() + " (expected)", nil
+	return hooks, nil
 }
 
-func printDevices(out io.Writer, devices []discovery.Device, hook string) {
+func printDevices(out io.Writer, devices []discovery.Device, hooks map[string]string) {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 
 	header := "DRIVER\tPCI ID\tADDRESS\tNODES\tVENDOR\tNUMA"
-	if hook != "" {
+	if len(hooks) > 0 {
 		header += "\tHOOK"
 	}
 	_, _ = fmt.Fprintln(w, header)
@@ -102,11 +106,9 @@ func printDevices(out io.Writer, devices []discovery.Device, hook string) {
 		}
 
 		row := []string{device.DriverName, pciID, device.PciAddress, formatNodes(device.Nodes), vendorName, device.NumaNode}
-		switch {
-		case hook == "":
-		case device.IsNvidia():
+		if hook, ok := hooks[device.PciAddress]; ok {
 			row = append(row, hook)
-		default:
+		} else if len(hooks) > 0 {
 			row = append(row, "-")
 		}
 		_, _ = fmt.Fprintln(w, strings.Join(row, "\t"))
@@ -124,13 +126,20 @@ var devicesCmd = &cobra.Command{
 			return err
 		}
 
-		var hook string
-		if slices.ContainsFunc(devices, discovery.Device.IsNvidia) {
-			if hook, err = nvidiaHook(modulePath); err != nil {
-				return err
-			}
+		addresses := amdgpuAddresses(devices)
+		kfdDevice := kfdDevices(discoveryPaths)
+		devices = append(devices, kfdDevice...)
+
+		hooks, err := readHooks(devices, modulePath)
+		if err != nil {
+			return err
 		}
-		printDevices(os.Stdout, devices, hook)
+		printDevices(os.Stdout, devices, hooks)
+
+		if len(kfdDevice) > 0 {
+			fmt.Println()
+			printKfdFiles(os.Stdout, readKfdFiles(discoveryPaths.SysfsKfdPath, addresses))
+		}
 
 		return nil
 	},

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"time"
 
@@ -43,25 +44,29 @@ type agent struct {
 	registry   *prometheus.Registry
 	collector  *metrics.Collector
 
-	devices      []discovery.Device
-	drmDevices   []discovery.Device
-	vfioDevices  []statsDevice
-	statsDevices []statsDevice
-	nvidiaNodes  *nvidiaDevices
-	nodes        map[deviceNode]deviceMeta
-	jobMinors    map[string]uint32
+	devices     []discovery.Device
+	drmDevices  []discovery.Device
+	vfioDevices []statsDevice
+	nvidiaNodes *nvidiaDevices
+	amdNodes    *amdDevices
+	driverNodes []*driverNodes
+	nodes       map[deviceNode]deviceMeta
+	jobMinors   map[string]uint32
+	deviceStats *deviceStatsReader
 
 	loader *loader.Loader
 	jobs   []*jobtrace.Tracer
 	access *accessControl
 	nvidia *nvidiaMonitor
+	amd    *amdMonitor
 
 	containerInfo  func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	listContainers func() (map[podmap.ContainerInfo]struct{}, error)
 
-	droppedSources []func() (uint64, error)
-	skippedSources []func() (uint64, error)
-	closers        []func() error
+	droppedSources    []func() (uint64, error)
+	skippedSources    []func() (uint64, error)
+	unreadableSources []func() (uint64, error)
+	closers           []func() error
 }
 
 func newAgent(appConfig config.Config, mode string, debug bool) (*agent, error) {
@@ -80,15 +85,16 @@ func newAgent(appConfig config.Config, mode string, debug bool) (*agent, error) 
 	}
 
 	a := &agent{
-		config:     appConfig,
-		mode:       mode,
-		debug:      debug,
-		policy:     policy,
-		vfioPciIDs: vfioPciIDs,
-		registry:   prometheus.NewRegistry(),
-		collector:  metrics.NewCollector(),
-		nodes:      make(map[deviceNode]deviceMeta),
-		jobMinors:  make(map[string]uint32),
+		config:      appConfig,
+		mode:        mode,
+		debug:       debug,
+		policy:      policy,
+		vfioPciIDs:  vfioPciIDs,
+		registry:    prometheus.NewRegistry(),
+		collector:   metrics.NewCollector(),
+		nodes:       make(map[deviceNode]deviceMeta),
+		jobMinors:   make(map[string]uint32),
+		deviceStats: newDeviceStatsReader(),
 	}
 	a.registry.MustRegister(a.collector)
 	a.registry.MustRegister(collectors.NewGoCollector())
@@ -128,6 +134,10 @@ func (a *agent) start() error {
 		return err
 	}
 
+	if err := a.traceAmd(); err != nil {
+		return err
+	}
+
 	if err := a.traceVfio(); err != nil {
 		return err
 	}
@@ -158,6 +168,7 @@ func (a *agent) discoverDevices() error {
 		SysfsVfioPath:   a.config.SysfsVfioPath,
 		SysfsIommuPath:  a.config.SysfsIommuPath,
 		SysfsPciPath:    a.config.SysfsPciPath,
+		SysfsKfdPath:    a.config.SysfsKfdPath,
 		ProcNvidiaPath:  a.config.ProcNvidiaPath,
 		ProcDevicesPath: a.config.ProcDevicesPath,
 	}
@@ -174,13 +185,27 @@ func (a *agent) discoverDevices() error {
 
 	if discovery.HasNvidia(devices, paths) {
 		a.nvidiaNodes = newNvidiaDevices(paths, a.collector, devices)
+		a.driverNodes = append(a.driverNodes, &a.nvidiaNodes.driverNodes)
+	}
+	if discovery.HasKfd(paths) {
+		a.amdNodes = newAmdDevices(paths)
+		a.driverNodes = append(a.driverNodes, &a.amdNodes.driverNodes)
 	}
 
 	return nil
 }
 
+func (a *agent) allNodes() map[deviceNode]deviceMeta {
+	nodes := maps.Clone(a.nodes)
+	for _, driver := range a.driverNodes {
+		maps.Copy(nodes, driver.all())
+	}
+
+	return nodes
+}
+
 func (a *agent) loadPrograms() error {
-	if len(a.drmDevices) == 0 && (len(a.devices) > 0 || a.nvidiaNodes != nil) {
+	if len(a.drmDevices) == 0 && (len(a.devices) > 0 || len(a.driverNodes) > 0) {
 		return loader.CheckKernel()
 	}
 
@@ -214,7 +239,7 @@ func (a *agent) registerDevices() error {
 			continue
 		}
 
-		if err := a.traceDevice(device, vendor); err != nil {
+		if err := traceDevice(a.loader, device, vendor); err != nil {
 			return err
 		}
 	}
@@ -223,7 +248,7 @@ func (a *agent) registerDevices() error {
 }
 
 func (a *agent) describeDevice(device discovery.Device, vendor hw.Vendor) {
-	a.statsDevices = append(a.statsDevices, statsDevice{device: device, vendor: vendor})
+	a.deviceStats.add(statsDevice{device: device, vendor: vendor})
 	if _, ok := jobTracers[vendor.Name()]; ok {
 		a.jobMinors[vendor.Name()] = device.Nodes[0].Minor
 	}
@@ -244,16 +269,16 @@ func (a *agent) describeDevice(device discovery.Device, vendor hw.Vendor) {
 	}
 }
 
-func (a *agent) traceDevice(device discovery.Device, vendor hw.Vendor) error {
+func traceDevice(l *loader.Loader, device discovery.Device, vendor hw.Vendor) error {
 	vendorID := hw.GetVendorID(vendor.Name())
 
 	for _, node := range device.Nodes {
-		if err := a.loader.AddDevice(node.Major, node.Minor, vendorID); err != nil {
+		if err := l.AddDevice(node.Major, node.Minor, vendorID); err != nil {
 			return err
 		}
 	}
 
-	return a.loader.AddVendorIoctls(vendorID, vendor)
+	return l.AddVendorIoctls(vendorID, vendor)
 }
 
 func (a *agent) attachPrograms() error {
@@ -329,15 +354,15 @@ func (a *agent) controlAccess() error {
 		return nil
 	}
 
-	protected := a.nvidiaNodes.withNodes(a.nodes)
+	protected := a.allNodes()
 	access, err := startLSM(a.config, a.policy, protected, a.debug)
 	if err != nil {
 		return fmt.Errorf("lsm: access control not started: %w", err)
 	}
 
 	log.Printf("lsm: access control attached: %s devices=%d", a.policy, len(protected))
-	if a.nvidiaNodes != nil {
-		a.nvidiaNodes.access = access.tracer
+	for _, driver := range a.driverNodes {
+		driver.access = access.tracer
 	}
 
 	a.access = access
@@ -361,11 +386,28 @@ func (a *agent) traceNvidia() error {
 		a.nvidia = monitor
 		a.closers = append(a.closers, monitor.Close)
 		a.countLostEvents(monitor.tracer.DroppedEvents, monitor.tracer.SkippedEvents)
-		a.collector.SetUnreadableCallsSource(monitor.tracer.UnreadableCalls)
+		a.unreadableSources = append(a.unreadableSources, monitor.tracer.UnreadableCalls)
 	}
 
-	if a.loader == nil && len(a.vfioDevices) == 0 && !a.nvidia.usable() {
+	if a.loader == nil && len(a.vfioDevices) == 0 && a.amdNodes == nil && !a.nvidia.usable() {
 		return errors.New("nvidia: no hooks attached, nothing to trace")
+	}
+
+	return nil
+}
+
+func (a *agent) traceAmd() error {
+	if a.amdNodes == nil {
+		return nil
+	}
+
+	a.amd = a.startAmd()
+	a.closers = append(a.closers, a.amd.Close)
+	a.countLostEvents(a.amd.DroppedEvents, a.amd.SkippedEvents)
+	a.unreadableSources = append(a.unreadableSources, a.amd.UnreadableCalls)
+
+	if len(a.vfioDevices) == 0 && !a.amd.usable() && !a.nvidia.usable() {
+		return errors.New("kfd: no hooks attached, nothing to trace")
 	}
 
 	return nil
@@ -382,7 +424,7 @@ func (a *agent) traceVfio() error {
 		log.Printf("vfio: hooks attached: devices=%d", len(a.vfioDevices))
 		a.closers = append(a.closers, monitor.Close)
 		a.countLostEvents(monitor.tracer.DroppedEvents, monitor.tracer.SkippedEvents)
-	case a.loader == nil && !a.nvidia.usable():
+	case a.loader == nil && !a.nvidia.usable() && !a.amd.usable():
 		return fmt.Errorf("vfio: hooks not attached: %w", err)
 	default:
 		log.Printf("vfio: hooks not attached, VFIO devices are not traced: %v", err)
@@ -394,8 +436,11 @@ func (a *agent) traceVfio() error {
 func (a *agent) setMetricSources() {
 	a.collector.SetKernelDroppedSource(sumSources(a.droppedSources))
 	a.collector.SetKernelSkippedSource(sumSources(a.skippedSources))
-	a.collector.SetDeviceStatsSource(newDeviceStatsReader(a.statsDevices).Read)
+	a.collector.SetDeviceStatsSource(a.deviceStats.Read)
 	a.collector.SetTAIOffsetSource(taiOffset)
+	if len(a.unreadableSources) > 0 {
+		a.collector.SetUnreadableCallsSource(sumSources(a.unreadableSources))
+	}
 }
 
 func (a *agent) loadScheduler() {

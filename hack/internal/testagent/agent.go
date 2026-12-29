@@ -191,6 +191,21 @@ func (a *Agent) WaitFor(ctx context.Context, name, want string, read func(metric
 	}
 }
 
+func (a *Agent) WaitForLog(ctx context.Context, text string, count int) error {
+	deadline := time.Now().Add(CheckTimeout)
+
+	for strings.Count(a.Output(), text) != count {
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return fmt.Errorf("agent logged %q %d times, want %d\n%s",
+				text, strings.Count(a.Output(), text), count, a.Output())
+		}
+		Hold(ctx, PollInterval)
+	}
+
+	fmt.Printf("ok   agent logged %q %d times\n", text, count)
+	return nil
+}
+
 func (a *Agent) RunSteps(ctx context.Context, steps []Step, read func(metrics string) (fmt.Stringer, error)) error {
 	var errs []error
 

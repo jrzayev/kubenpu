@@ -213,15 +213,19 @@ func (l *Loader) ReadEvent() (Event, error) {
 		return Event{}, fmt.Errorf("failed to read ring buffer: %w", err)
 	}
 
-	if len(record.RawSample) < int(unsafe.Sizeof(bpfEvent{})) {
+	return DecodeEvent(record.RawSample)
+}
+
+func DecodeEvent(sample []byte) (Event, error) {
+	if len(sample) < int(unsafe.Sizeof(bpfEvent{})) {
 		return Event{}, fmt.Errorf(
 			"invalid event size: got %d bytes, want at least %d",
-			len(record.RawSample),
+			len(sample),
 			unsafe.Sizeof(bpfEvent{}),
 		)
 	}
 
-	raw := (*bpfEvent)(unsafe.Pointer(&record.RawSample[0]))
+	raw := (*bpfEvent)(unsafe.Pointer(&sample[0]))
 
 	return Event{
 		Timestamp:  raw.Timestamp,

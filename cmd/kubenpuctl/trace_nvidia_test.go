@@ -25,7 +25,7 @@ func newTestNvidiaTrace() *nvidiaTrace {
 	calls.addNode(testUvmMajor, 0, discovery.NvidiaUvm, nvidiaVendor)
 	calls.addNode(driMajor, 128, testGPU, nvidiaVendor)
 
-	return &nvidiaTrace{calls: calls, memory: make(processMemory)}
+	return &nvidiaTrace{calls: calls, memory: make(processMemory[uint32])}
 }
 
 func TestTraceNvidiaCalls(t *testing.T) {

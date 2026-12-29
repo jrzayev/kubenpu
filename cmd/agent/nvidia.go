@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"path"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
@@ -24,20 +22,12 @@ type nvidiaSource interface {
 	Memory() (nvidia.Memory, error)
 }
 
-type accessDevices interface {
-	AddDevice(major, minor uint32) error
-	DeleteDevice(major, minor uint32) error
-}
-
 type nvidiaDevices struct {
+	driverNodes
 	paths     discovery.Paths
 	collector *metrics.Collector
-	access    accessDevices
 	errors    *rateLimitedLogger
 	gpus      []string
-
-	mu    sync.RWMutex
-	nodes map[deviceNode]deviceMeta
 }
 
 type nvidiaReader struct {
@@ -70,48 +60,13 @@ func newNvidiaDevices(paths discovery.Paths, collector *metrics.Collector, devic
 	return d
 }
 
-func (d *nvidiaDevices) get(node deviceNode) (deviceMeta, bool) {
-	if d == nil {
-		return deviceMeta{}, false
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	device, ok := d.nodes[node]
-	return device, ok
-}
-
-func (d *nvidiaDevices) withNodes(devices map[deviceNode]deviceMeta) map[deviceNode]deviceMeta {
-	if d == nil {
-		return devices
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	merged := maps.Clone(devices)
-	maps.Copy(merged, d.nodes)
-
-	return merged
-}
-
 func (d *nvidiaDevices) set(devices []discovery.Device) {
 	shared, err := discovery.NvidiaSharedNodes(d.paths.ProcDevicesPath)
 	if err != nil {
 		d.errors.Print(fmt.Errorf("nvidia: %w", err))
 	}
 
-	d.mu.RLock()
-	old := d.nodes
-	d.mu.RUnlock()
-
-	nodes := make(map[deviceNode]deviceMeta)
-	for node, device := range old {
-		if node.major == discovery.NvidiaMajor {
-			nodes[node] = device
-		}
-	}
+	nodes := d.withMajor(discovery.NvidiaMajor)
 	for name, node := range shared {
 		nodes[deviceNode{major: node.Major, minor: node.Minor}] = deviceMeta{pciAddress: name, vendor: nvidiaVendor}
 	}
@@ -130,33 +85,9 @@ func (d *nvidiaDevices) set(devices []discovery.Device) {
 		d.collector.SetDeviceInfo(device.PciAddress, nvidiaVendor, device.DriverName, device.PciID, device.NumaNode)
 	}
 
-	d.mu.Lock()
-	d.nodes = nodes
-	d.mu.Unlock()
-
-	if err = d.updateAccess(old, nodes); err != nil {
+	if err = d.replace(nodes); err != nil {
 		d.errors.Print(err)
 	}
-}
-
-func (d *nvidiaDevices) updateAccess(old, nodes map[deviceNode]deviceMeta) error {
-	if d.access == nil {
-		return nil
-	}
-
-	var errs []error
-	for node := range nodes {
-		if _, ok := old[node]; !ok {
-			errs = append(errs, d.access.AddDevice(node.major, node.minor))
-		}
-	}
-	for node := range old {
-		if _, ok := nodes[node]; !ok {
-			errs = append(errs, d.access.DeleteDevice(node.major, node.minor))
-		}
-	}
-
-	return errors.Join(errs...)
 }
 
 func (d *nvidiaDevices) refresh() {
@@ -187,14 +118,12 @@ func (d *nvidiaDevices) refreshIfChanged() {
 }
 
 func (d *nvidiaDevices) snapshot(debug bool) ([]openfiles.Holder, error) {
-	d.mu.RLock()
-	nodes := make([]openfiles.Device, 0, len(d.nodes))
-	for node, device := range d.nodes {
+	var nodes []openfiles.Device
+	for node, device := range d.all() {
 		if device.pciAddress != discovery.NvidiaUvm {
 			nodes = append(nodes, openfiles.Device{Major: node.major, Minor: node.minor})
 		}
 	}
-	d.mu.RUnlock()
 
 	return openfiles.Snapshot(nodes, debug)
 }
@@ -230,7 +159,7 @@ func startNvidia(devices *nvidiaDevices, modulePath string, collector *metrics.C
 
 	go func() {
 		defer close(m.done)
-		m.run(ctx, interval)
+		runMonitor(ctx, interval, m.update, m.read)
 	}()
 
 	return m, nil
@@ -250,27 +179,6 @@ func (m *nvidiaMonitor) update(now time.Time) {
 func (m *nvidiaMonitor) read() {
 	if err := m.reader.Read(); err != nil {
 		m.errors.Print(fmt.Errorf("nvidia: %w", err))
-	}
-}
-
-func (m *nvidiaMonitor) run(ctx context.Context, interval time.Duration) {
-	updates := time.NewTicker(nvidia.PollInterval)
-	defer updates.Stop()
-
-	reads := time.NewTicker(interval)
-	defer reads.Stop()
-
-	m.read()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-updates.C:
-			m.update(time.Now())
-		case <-reads.C:
-			m.read()
-		}
 	}
 }
 
@@ -300,7 +208,7 @@ func (r *nvidiaReader) Read() error {
 
 	containers := r.resolve(memory.Processes)
 	r.logUnknown(memory.Processes, containers)
-	r.collector.SetGPUMemory(sumGPUMemory(memory, containers))
+	r.collector.SetGPUMemory(nvidiaVendor, sumGPUMemory(memory, containers))
 
 	return err
 }
@@ -309,14 +217,9 @@ func (r *nvidiaReader) resolve(processes map[nvidia.Process]nvidia.Unknown) map[
 	containers := make(map[nvidia.Process]metrics.Container, len(processes))
 
 	for process := range processes {
-		info, err := r.containerInfo(process.CgroupID, process.TGID)
-		if err != nil {
-			if dropReason(err) == metrics.ReasonLookupError {
-				r.errors.Print(err)
-			}
-			continue
+		if container, ok := findContainer(r.containerInfo, process.CgroupID, process.TGID, r.errors); ok {
+			containers[process] = container
 		}
-		containers[process] = metricsContainer(info)
 	}
 
 	return containers
@@ -350,15 +253,15 @@ func (r *nvidiaReader) logUnknown(processes map[nvidia.Process]nvidia.Unknown,
 	}
 }
 
-func sumGPUMemory(memory nvidia.Memory, containers map[nvidia.Process]metrics.Container) map[metrics.GPUMemoryTarget]uint64 {
+func sumGPUMemory(memory nvidia.Memory, containers map[nvidia.Process]metrics.Container) map[metrics.Target]uint64 {
 	sizes := nvidia.Allocated(memory, func(process nvidia.Process) (metrics.Container, bool) {
 		container, ok := containers[process]
 		return container, ok
 	})
 
-	allocated := make(map[metrics.GPUMemoryTarget]uint64, len(sizes))
+	allocated := make(map[metrics.Target]uint64, len(sizes))
 	for container, size := range sizes {
-		allocated[metrics.GPUMemoryTarget{Container: container, Vendor: nvidiaVendor}] = size
+		allocated[metrics.Target{Container: container, Vendor: nvidiaVendor}] = size
 	}
 
 	return allocated

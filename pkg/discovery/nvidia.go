@@ -196,10 +196,11 @@ func readCharMajor(path, name string) (uint32, bool, error) {
 }
 
 func HasNvidia(devices []Device, paths Paths) bool {
-	return slices.ContainsFunc(devices, Device.IsNvidia) || nvidiaWithoutDriver(paths.SysfsPciPath)
+	return slices.ContainsFunc(devices, Device.IsNvidia) ||
+		gpuWithoutDriver(paths.SysfsPciPath, pciVendorNvidia, pciClassDisplay)
 }
 
-func nvidiaWithoutDriver(pciPath string) bool {
+func gpuWithoutDriver(pciPath, pciVendor string, pciClasses ...string) bool {
 	entries, err := os.ReadDir(pciPath)
 	if err != nil {
 		return false
@@ -209,12 +210,14 @@ func nvidiaWithoutDriver(pciPath string) bool {
 		path := filepath.Join(pciPath, entry.Name())
 
 		vendor, err := os.ReadFile(filepath.Join(path, "vendor"))
-		if err != nil || strings.TrimSpace(string(vendor)) != pciVendorNvidia {
+		if err != nil || strings.TrimSpace(string(vendor)) != pciVendor {
 			continue
 		}
 
 		class, err := os.ReadFile(filepath.Join(path, "class"))
-		if err != nil || !strings.HasPrefix(string(class), pciClassDisplay) {
+		if err != nil || !slices.ContainsFunc(pciClasses, func(prefix string) bool {
+			return strings.HasPrefix(string(class), prefix)
+		}) {
 			continue
 		}
 
