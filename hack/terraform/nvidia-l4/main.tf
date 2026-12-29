@@ -39,6 +39,10 @@ resource "google_compute_instance" "gpu" {
     access_config {}
   }
 
+  metadata = {
+    ssh-keys = "ubuntu:${trimspace(file(pathexpand(var.public_key_path)))}"
+  }
+
   scheduling {
     automatic_restart           = false
     on_host_maintenance         = "TERMINATE"
@@ -49,6 +53,6 @@ resource "google_compute_instance" "gpu" {
   }
 }
 
-output "gpu_ip" {
-  value = google_compute_instance.gpu.network_interface[0].access_config[0].nat_ip
+output "ssh" {
+  value = "ssh ubuntu@${google_compute_instance.gpu.network_interface[0].access_config[0].nat_ip}"
 }

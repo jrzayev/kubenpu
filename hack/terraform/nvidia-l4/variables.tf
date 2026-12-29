@@ -14,3 +14,9 @@ variable "zone" {
   type        = string
   default     = "europe-west4-a"
 }
+
+variable "public_key_path" {
+  description = "SSH public key"
+  type        = string
+  default     = "~/.ssh/id_rsa.pub"
+}
