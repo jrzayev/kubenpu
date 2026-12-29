@@ -131,9 +131,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(kubenpu_ioctl_total{node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
+        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
         "query": {
-          "query": "label_values(kubenpu_ioctl_total{node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
+          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
@@ -163,9 +163,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(kubenpu_ioctl_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
+        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
         "query": {
-          "query": "label_values(kubenpu_ioctl_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
+          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
@@ -939,6 +939,194 @@
       ]
     },
     {
+      "id": 19,
+      "type": "row",
+      "title": "VFIO devices",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "panels": []
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Interrupts by pod and device",
+      "description": "Interrupts per second from each VFIO device. An interrupt is not a job, and the number does not show how busy the device is. device is the PCI address.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "eps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod, device) (rate(kubenpu_interrupts_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+          "legendFormat": "{{namespace}}/{{pod}} {{device}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "DMA memory by pod",
+      "description": "Memory the VFIO device can reach: host memory of the process, and sometimes device memory mapped into it. This is not the memory used on the device. The size is missing for a process that opened the device before the agent started: unknown, not zero.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 53
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod) (kubenpu_dma_mapped_bytes{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\", pod=~\"$pod\"})",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Devices held by pod",
+      "description": "Number of VFIO devices the pod holds. This does not show if they are busy: kubenpu has no call, job and latency metrics for VFIO devices.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 53
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count by (namespace, pod) (count by (node, namespace, pod, device) (kubenpu_device_open{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\", pod=~\"$pod\"} > 0))",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 17,
       "type": "row",
       "title": "Access control",
@@ -947,7 +1135,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 44
+        "y": 61
       },
       "panels": []
     },
@@ -964,7 +1152,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 45
+        "y": 62
       },
       "fieldConfig": {
         "defaults": {
