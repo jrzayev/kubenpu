@@ -20,6 +20,7 @@ const (
 	ReasonLookupError       = "lookup_error"
 	ReasonRingbufFull       = "ringbuf_full"
 	ReasonProgramSkipped    = "program_skipped"
+	ReasonMemoryUnreadable  = "user_memory_unreadable"
 )
 
 var dropReasons = []string{
@@ -46,6 +47,11 @@ type Target struct {
 }
 
 type DMATarget struct {
+	Container Container
+	Vendor    string
+}
+
+type GPUMemoryTarget struct {
 	Container Container
 	Vendor    string
 }
@@ -106,10 +112,12 @@ type Collector struct {
 	accessPolicyMode   string
 	openDevices        map[Target]uint64
 	dmaMapped          map[DMATarget]uint64
+	gpuMemory          map[GPUMemoryTarget]uint64
 
 	cgroupIndexRebuildsSource func() uint64
 	kernelDroppedSource       func() (uint64, error)
 	kernelSkippedSource       func() (uint64, error)
+	unreadableCallsSource     func() (uint64, error)
 	schedExtSource            func() (bool, map[string]uint64)
 	deviceStatsSource         func() []DeviceStats
 	taiOffsetSource           func() (time.Duration, error)
@@ -134,6 +142,7 @@ type Collector struct {
 	deviceOpenDesc      *prometheus.Desc
 	dmaMappedDesc       *prometheus.Desc
 	interruptsDesc      *prometheus.Desc
+	gpuMemoryDesc       *prometheus.Desc
 }
 
 func NewCollector() *Collector {
@@ -268,6 +277,12 @@ func NewCollector() *Collector {
 			[]string{"namespace", "pod", "container", "device", "vendor"},
 			nil,
 		),
+		gpuMemoryDesc: prometheus.NewDesc(
+			"kubenpu_gpu_memory_allocated_bytes",
+			"GPU memory requested through the driver and not freed yet",
+			[]string{"namespace", "pod", "container", "vendor"},
+			nil,
+		),
 	}
 }
 
@@ -292,6 +307,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.deviceOpenDesc
 	ch <- c.dmaMappedDesc
 	ch <- c.interruptsDesc
+	ch <- c.gpuMemoryDesc
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
@@ -302,6 +318,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 
 	c.collectTargets(ch)
 	c.collectVfio(ch)
+	c.collectGPUMemory(ch)
 
 	for reason, value := range c.eventsDroppedTotal {
 		ch <- prometheus.MustNewConstMetric(
@@ -314,6 +331,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 
 	c.collectKernelDrops(ch, c.kernelDroppedSource, ReasonRingbufFull)
 	c.collectKernelDrops(ch, c.kernelSkippedSource, ReasonProgramSkipped)
+	c.collectKernelDrops(ch, c.unreadableCallsSource, ReasonMemoryUnreadable)
 
 	var cgroupRebuilds uint64
 	if c.cgroupIndexRebuildsSource != nil {
@@ -538,6 +556,20 @@ func (c *Collector) collectVfio(ch chan<- prometheus.Metric) {
 	}
 }
 
+func (c *Collector) collectGPUMemory(ch chan<- prometheus.Metric) {
+	for target, bytes := range c.gpuMemory {
+		ch <- prometheus.MustNewConstMetric(
+			c.gpuMemoryDesc,
+			prometheus.GaugeValue,
+			float64(bytes),
+			target.Container.Namespace,
+			target.Container.Pod,
+			target.Container.Name,
+			target.Vendor,
+		)
+	}
+}
+
 func (c *Collector) collectKind(ch chan<- prometheus.Metric, ks *kindSeries, labels []string) {
 	ch <- prometheus.MustNewConstMetric(
 		c.ioctlDesc,
@@ -669,6 +701,13 @@ func (c *Collector) SetDMAMapped(mapped map[DMATarget]uint64) {
 	c.dmaMapped = mapped
 }
 
+func (c *Collector) SetGPUMemory(allocated map[GPUMemoryTarget]uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.gpuMemory = allocated
+}
+
 func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, retention time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -725,6 +764,13 @@ func (c *Collector) SetKernelSkippedSource(source func() (uint64, error)) {
 	c.kernelSkippedSource = source
 }
 
+func (c *Collector) SetUnreadableCallsSource(source func() (uint64, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.unreadableCallsSource = source
+}
+
 func (c *Collector) SetSchedExtSource(source func() (bool, map[string]uint64)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -756,6 +802,12 @@ func (c *Collector) SetTAIOffsetSource(source func() (time.Duration, error)) {
 func (c *Collector) SetDeviceInfo(device string, vendor string, driver string, pciID string, numaNode string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	for key := range c.deviceInfo {
+		if key.device == device {
+			delete(c.deviceInfo, key)
+		}
+	}
 
 	c.deviceInfo[deviceKey{
 		device:   device,

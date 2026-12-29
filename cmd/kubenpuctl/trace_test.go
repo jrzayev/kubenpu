@@ -204,6 +204,16 @@ func TestTraceCommandFlags(t *testing.T) {
 	}
 }
 
+func TestRegisterTraceDevicesSkipsNvidia(t *testing.T) {
+	devices := []discovery.Device{{DriverName: "nvidia", PciAddress: "0000:65:00.0", Nodes: []discovery.Node{{Major: 195}}}}
+	a := newTraceAggregator(procComm)
+
+	registered, err := registerTraceDevices(nil, a, devices, false)
+	if err != nil || registered != 0 || len(a.nodes) != 0 {
+		t.Errorf("registerTraceDevices() = %d, %v with %d nodes, want 0, nil without nodes", registered, err, len(a.nodes))
+	}
+}
+
 func TestRegisterTraceDevicesSkipsVfio(t *testing.T) {
 	devices := []discovery.Device{
 		{DriverName: "vfio-pci", PciID: "1ae0:0063", PciAddress: "0000:00:04.0", Nodes: []discovery.Node{{Major: 240}}},

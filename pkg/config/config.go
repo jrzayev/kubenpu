@@ -23,6 +23,10 @@ type Config struct {
 	SysfsAccelPath  string
 	SysfsVfioPath   string
 	SysfsIommuPath  string
+	SysfsPciPath    string
+	SysfsModulePath string
+	ProcNvidiaPath  string
+	ProcDevicesPath string
 	VfioPciIDs      []string
 	CgroupRootPath  string
 	CriSocketPath   string
@@ -53,6 +57,10 @@ func Load() Config {
 		SysfsAccelPath:  getEnv("KUBENPU_SYSFS_ACCEL_PATH", "/sys/class/accel"),
 		SysfsVfioPath:   getEnv("KUBENPU_SYSFS_VFIO_PATH", "/sys/class/vfio"),
 		SysfsIommuPath:  getEnv("KUBENPU_SYSFS_IOMMU_PATH", "/sys/kernel/iommu_groups"),
+		SysfsPciPath:    getEnv("KUBENPU_SYSFS_PCI_PATH", "/sys/bus/pci/devices"),
+		SysfsModulePath: getEnv("KUBENPU_SYSFS_MODULE_PATH", "/sys/module"),
+		ProcNvidiaPath:  getEnv("KUBENPU_PROC_NVIDIA_PATH", "/proc/driver/nvidia"),
+		ProcDevicesPath: getEnv("KUBENPU_PROC_DEVICES_PATH", "/proc/devices"),
 		VfioPciIDs:      getEnvList("KUBENPU_VFIO_PCI_IDS"),
 		CgroupRootPath:  getEnv("KUBENPU_CGROUP_ROOT_PATH", "/sys/fs/cgroup"),
 		CriSocketPath:   getEnv("KUBENPU_CRI_SOCKET_PATH", "/run/k3s/containerd/containerd.sock"),

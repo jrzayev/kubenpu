@@ -1066,6 +1066,83 @@
       ]
     },
     {
+      "id": 26,
+      "type": "row",
+      "title": "NVIDIA",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 47
+      },
+      "panels": []
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "GPU memory by pod",
+      "description": "GPU memory the pod requested through the NVIDIA driver and did not free yet. This is not the exact number of nvidia-smi. The size is missing when kubenpu does not know it, for example for a process that opened the GPU before the agent started: unknown, not zero. Work started on the GPU makes no driver call, so launches are not visible. Click a line to open the pod.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "links": [
+            {
+              "title": "Open this pod",
+              "url": "/d/kubenpu-pod/kubenpu-pod?${datasource:queryparam}&${node:queryparam}&var-namespace=${__field.labels.namespace}&var-pod=${__field.labels.pod}&${__url_time_range}"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, pod) (kubenpu_gpu_memory_allocated_bytes{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"})",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 22,
       "type": "row",
       "title": "VFIO devices",
@@ -1074,7 +1151,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 56
       },
       "panels": []
     },
@@ -1091,7 +1168,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {},
@@ -1175,7 +1252,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 56
+        "y": 65
       },
       "fieldConfig": {
         "defaults": {
@@ -1239,7 +1316,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 56
+        "y": 65
       },
       "fieldConfig": {
         "defaults": {
@@ -1299,7 +1376,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 64
+        "y": 73
       },
       "panels": []
     },
@@ -1316,7 +1393,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 65
+        "y": 74
       },
       "fieldConfig": {
         "defaults": {
@@ -1375,7 +1452,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 69
+        "y": 78
       },
       "fieldConfig": {
         "defaults": {
@@ -1434,7 +1511,7 @@
         "h": 8,
         "w": 20,
         "x": 4,
-        "y": 65
+        "y": 74
       },
       "fieldConfig": {
         "defaults": {},

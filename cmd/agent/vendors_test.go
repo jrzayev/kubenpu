@@ -66,6 +66,15 @@ func TestVfioVendorsRegistered(t *testing.T) {
 	}
 }
 
+func TestNvidiaVendorRegistered(t *testing.T) {
+	for _, driver := range []string{"nvidia", "nvidia_rs"} {
+		vendor := hw.GetVendor(discovery.Device{DriverName: driver})
+		if vendor == nil || vendor.Name() != nvidiaVendor {
+			t.Errorf("GetVendor(%q) = %v, want %s", driver, vendor, nvidiaVendor)
+		}
+	}
+}
+
 func TestVendorIoctlsValid(t *testing.T) {
 	for _, driver := range []string{"i915", "intel_vpu", "qaic", "habanalabs", "xe", "amdxdna", "amdgpu"} {
 		vendor := hw.GetVendor(discovery.Device{DriverName: driver})

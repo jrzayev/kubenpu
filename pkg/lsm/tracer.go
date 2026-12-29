@@ -141,6 +141,15 @@ func (t *Tracer) AddDevice(major, minor uint32) error {
 	return nil
 }
 
+func (t *Tracer) DeleteDevice(major, minor uint32) error {
+	key := bpfDeviceKey{Major: major, Minor: minor}
+	if err := t.objs.Devices.Delete(&key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return fmt.Errorf("failed to delete lsm device %d:%d: %w", major, minor, err)
+	}
+
+	return nil
+}
+
 func (t *Tracer) SetKubepods(cgroupID uint64) error {
 	if err := t.objs.Kubepods.Put(cgroupID, uint8(1)); err != nil {
 		return fmt.Errorf("failed to add kubepods cgroup %d: %w", cgroupID, err)

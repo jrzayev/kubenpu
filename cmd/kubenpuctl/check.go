@@ -17,6 +17,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/lsm"
+	"github.com/jrzayev/kubenpu/pkg/nvidia"
 	"github.com/jrzayev/kubenpu/pkg/vfio"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -68,20 +69,25 @@ var checkCmd = &cobra.Command{
 
 		root := os.Geteuid() == 0
 		hasVfio := slices.ContainsFunc(devices, discovery.Device.IsVfio)
-		onlyVfio := hasVfio && !slices.ContainsFunc(devices, func(d discovery.Device) bool { return !d.IsVfio() })
+		hasNvidia := discovery.HasNvidia(devices, discoveryPaths)
+		hasDrm := slices.ContainsFunc(devices, func(d discovery.Device) bool { return !d.IsVfio() && !d.IsNvidia() })
 
 		results := []checkResult{
 			checkKernelRelease(),
 			checkCgroupV2(cgroupRoot),
 			checkBTF(btfPath),
-			optionalCheck(checkDrmIoctl(), onlyVfio),
+			optionalCheck(checkDrmIoctl(), !hasDrm && (hasVfio || hasNvidia)),
 			checkBPFFeatures(root),
 			checkBPFLSM(lsm.ActiveFile),
 			checkPrivileges(root),
 		}
 
 		if hasVfio {
-			results = append(results, optionalCheck(checkVfioHooks(), !onlyVfio))
+			results = append(results, optionalCheck(checkVfioHooks(), hasDrm || hasNvidia))
+		}
+
+		if hasNvidia {
+			results = append(results, optionalCheck(checkNvidiaHooks(modulePath), hasDrm || hasVfio))
 		}
 
 		deviceChecks := checkDevices(devices, discoveryPaths)
@@ -279,6 +285,53 @@ func vfioHooksResult(hooks []string, sources []btfSource) checkResult {
 	if len(modules) > 0 {
 		r.Detail = "VFIO functions found in module BTF: " + strings.Join(modules, ", ")
 	}
+	return r
+}
+
+func checkNvidiaHooks(modulePath string) checkResult {
+	hooks, err := nvidia.ReadStatus(modulePath)
+	if err != nil {
+		return checkResult{Name: "nvidia hooks", Status: statusFail, Detail: err.Error()}
+	}
+
+	return nvidiaHooksResult(hooks)
+}
+
+func nvidiaHooksResult(hooks []nvidia.Status) checkResult {
+	r := checkResult{Name: "nvidia hooks", Status: statusOK}
+
+	if len(hooks) == 0 {
+		r.Status = statusWarn
+		r.Detail = "driver is not loaded, the agent waits for it"
+		return r
+	}
+
+	missing := 0
+	details := make([]string, 0, len(hooks))
+	for _, h := range hooks {
+		switch {
+		case h.Expected == nvidia.HookNone:
+			missing++
+			details = append(details, h.Function+" not found")
+		case h.InUse == nvidia.HookNone:
+			details = append(details, fmt.Sprintf("%s: %s expected", h.Function, h.Expected))
+		case h.InUse != h.Expected:
+			details = append(details, fmt.Sprintf("%s: %s in use, %s when the GPU is busy and the agent has SYS_ADMIN",
+				h.Function, h.InUse, h.Expected))
+		default:
+			details = append(details, fmt.Sprintf("%s: %s in use", h.Function, h.InUse))
+		}
+	}
+
+	switch missing {
+	case 0:
+	case len(hooks):
+		r.Status = statusFail
+	default:
+		r.Status = statusWarn
+	}
+
+	r.Detail = strings.Join(details, "; ")
 	return r
 }
 

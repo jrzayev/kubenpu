@@ -9,6 +9,7 @@ import (
 
 	"github.com/cilium/ebpf/btf"
 	"github.com/jrzayev/kubenpu/pkg/discovery"
+	"github.com/jrzayev/kubenpu/pkg/nvidia"
 )
 
 func TestParseKernelVersion(t *testing.T) {
@@ -180,6 +181,38 @@ func TestVfioHooksResult(t *testing.T) {
 		if r := vfioHooksResult(hooks, tt.sources); r.Status != tt.status || r.Detail != tt.detail {
 			t.Errorf("%s: vfioHooksResult() = %+v, want %q, %q", tt.name, r, tt.status, tt.detail)
 		}
+	}
+}
+
+func TestNvidiaHooksResult(t *testing.T) {
+	const rm, uvm = "nvidia_unlocked_ioctl", "uvm_unlocked_ioctl_entry"
+
+	tests := []struct {
+		name   string
+		hooks  []nvidia.Status
+		status string
+		detail string
+	}{
+		{"driver not loaded", nil, statusWarn, "driver is not loaded, the agent waits for it"},
+		{"no agent", []nvidia.Status{{Function: rm, Expected: nvidia.HookFentry}}, statusOK, rm + ": fentry expected"},
+		{"in use", []nvidia.Status{
+			{Function: rm, Expected: nvidia.HookFentry, InUse: nvidia.HookFentry},
+			{Function: uvm, Expected: nvidia.HookKprobe, InUse: nvidia.HookKprobe},
+		}, statusOK, rm + ": fentry in use; " + uvm + ": kprobe in use"},
+		{"idle", []nvidia.Status{{Function: rm, Expected: nvidia.HookFentry, InUse: nvidia.HookKprobe}}, statusOK,
+			rm + ": kprobe in use, fentry when the GPU is busy and the agent has SYS_ADMIN"},
+		{"one handler missing", []nvidia.Status{{Function: rm, Expected: nvidia.HookKprobe}, {Function: uvm}}, statusWarn,
+			rm + ": kprobe expected; " + uvm + " not found"},
+		{"all handlers missing", []nvidia.Status{{Function: rm}}, statusFail, rm + " not found"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := checkResult{Name: "nvidia hooks", Status: tt.status, Detail: tt.detail}
+			if got := nvidiaHooksResult(tt.hooks); got != want {
+				t.Errorf("nvidiaHooksResult() = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

@@ -39,6 +39,7 @@ type queueItem struct {
 
 type pipeline struct {
 	devices       map[deviceNode]deviceMeta
+	nvidia        *nvidiaDevices
 	collector     *metrics.Collector
 	containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	podInfo       func(cgroupID uint64) (podmap.ContainerInfo, bool)
@@ -64,6 +65,14 @@ func (p *pipeline) handle(item queueItem) {
 	}
 
 	p.handleIoctl(item.ioctl)
+}
+
+func (p *pipeline) device(node deviceNode) (deviceMeta, bool) {
+	if device, ok := p.devices[node]; ok {
+		return device, true
+	}
+
+	return p.nvidia.get(node)
 }
 
 func (p *pipeline) handleIoctl(event loader.Event) {
@@ -97,7 +106,7 @@ func (p *pipeline) handleJob(event jobtrace.Event) {
 }
 
 func (p *pipeline) handleOpen(holder openfiles.Holder) {
-	device, ok := p.devices[deviceNode{major: holder.Major, minor: holder.Minor}]
+	device, ok := p.device(deviceNode{major: holder.Major, minor: holder.Minor})
 	if !ok {
 		return
 	}
@@ -130,7 +139,7 @@ func (p *pipeline) handleAccess(event lsm.Event) {
 func (p *pipeline) resolveAccess(event lsm.Event) (metrics.Target, bool) {
 	node := deviceNode{major: event.Major, minor: event.Minor}
 
-	device, isDevice := p.devices[node]
+	device, isDevice := p.device(node)
 	pod, isPod := p.podInfo(event.PodCgroupID)
 	if !isDevice || !isPod {
 		return p.resolve(node, event.CgroupID, event.TGID)
@@ -169,7 +178,7 @@ func accessDenial(event lsm.Event, target metrics.Target, resolved bool, mode st
 }
 
 func (p *pipeline) resolve(node deviceNode, cgroupID uint64, tgid uint32) (metrics.Target, bool) {
-	device, ok := p.devices[node]
+	device, ok := p.device(node)
 	if !ok {
 		p.collector.IncEventsDropped(metrics.ReasonDeviceUnknown)
 		return metrics.Target{}, false

@@ -238,7 +238,7 @@ func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discov
 	vendorsLoaded := make(map[string]bool)
 
 	for _, d := range devices {
-		if d.IsVfio() {
+		if d.IsVfio() || (d.IsNvidia() && !all) {
 			continue
 		}
 

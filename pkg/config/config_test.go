@@ -64,6 +64,30 @@ func TestLoadVfio(t *testing.T) {
 	}
 }
 
+func TestLoadNvidia(t *testing.T) {
+	paths := map[string]struct {
+		fallback string
+		get      func(cfg Config) string
+	}{
+		"KUBENPU_SYSFS_PCI_PATH":    {"/sys/bus/pci/devices", func(cfg Config) string { return cfg.SysfsPciPath }},
+		"KUBENPU_SYSFS_MODULE_PATH": {"/sys/module", func(cfg Config) string { return cfg.SysfsModulePath }},
+		"KUBENPU_PROC_NVIDIA_PATH":  {"/proc/driver/nvidia", func(cfg Config) string { return cfg.ProcNvidiaPath }},
+		"KUBENPU_PROC_DEVICES_PATH": {"/proc/devices", func(cfg Config) string { return cfg.ProcDevicesPath }},
+	}
+
+	for key, path := range paths {
+		t.Setenv(key, "")
+		if got := path.get(Load()); got != path.fallback {
+			t.Errorf("%s not set: path = %q, want %q", key, got, path.fallback)
+		}
+
+		t.Setenv(key, "/host/path")
+		if got := path.get(Load()); got != "/host/path" {
+			t.Errorf("%s set: path = %q, want /host/path", key, got)
+		}
+	}
+}
+
 func TestLoadLSM(t *testing.T) {
 	for _, key := range []string{"KUBENPU_LSM", "KUBENPU_LSM_ALLOW_NAMESPACES", "KUBENPU_LSM_DENY_NAMESPACES"} {
 		t.Setenv(key, "")

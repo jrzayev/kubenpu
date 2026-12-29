@@ -255,8 +255,8 @@ func TestDescribe(t *testing.T) {
 		count++
 	}
 
-	if count != 20 {
-		t.Errorf("Describe() sent %d descriptors, want 20", count)
+	if count != 21 {
+		t.Errorf("Describe() sent %d descriptors, want 21", count)
 	}
 }
 
@@ -388,6 +388,48 @@ func TestVfioMetrics(t *testing.T) {
 	assertNoMetric(t, got, "kubenpu_device_open")
 	assertNoMetric(t, got, "kubenpu_dma_mapped_bytes")
 	assertMetric(t, got, "kubenpu_interrupts_total"+labels, 7)
+}
+
+func TestGPUMemory(t *testing.T) {
+	const name = "kubenpu_gpu_memory_allocated_bytes{container=app,namespace=default,pod=pod-a,vendor=nvidia}"
+
+	c := NewCollector()
+	assertNoMetric(t, gather(t, c), "kubenpu_gpu_memory_allocated_bytes")
+
+	target := GPUMemoryTarget{Container: testTarget("pod-a").Container, Vendor: "nvidia"}
+	c.SetGPUMemory(map[GPUMemoryTarget]uint64{target: 4096})
+	assertMetric(t, gather(t, c), name, 4096)
+
+	c.SetGPUMemory(map[GPUMemoryTarget]uint64{target: 0})
+	assertMetric(t, gather(t, c), name, 0)
+
+	c.SetGPUMemory(nil)
+	assertNoMetric(t, gather(t, c), "kubenpu_gpu_memory_allocated_bytes")
+}
+
+func TestUnreadableCallsSource(t *testing.T) {
+	const name = "kubenpu_events_dropped_total{reason=user_memory_unreadable}"
+
+	c := NewCollector()
+	assertNoMetric(t, gather(t, c), name)
+
+	c.SetUnreadableCallsSource(func() (uint64, error) { return 3, nil })
+	assertMetric(t, gather(t, c), name, 3)
+
+	c.SetUnreadableCallsSource(func() (uint64, error) { return 0, errors.New("map closed") })
+	assertNoMetric(t, gather(t, c), name)
+}
+
+func TestSetDeviceInfoAgain(t *testing.T) {
+	c := NewCollector()
+	c.SetDeviceInfo("0000:65:00.0", "nvidia", "nvidia", "10DE:27B8", "0")
+	c.SetDeviceInfo("0000:66:00.0", "nvidia", "nvidia", "10DE:27B8", "0")
+	c.SetDeviceInfo("0000:65:00.0", "nvidia", "nvidia_rs", "10DE:27B8", "0")
+
+	got := gather(t, c)
+	assertMetric(t, got, "kubenpu_device_info{device=0000:65:00.0,driver=nvidia_rs,numa_node=0,pci_id=10DE:27B8,vendor=nvidia}", 1)
+	assertMetric(t, got, "kubenpu_device_info{device=0000:66:00.0,driver=nvidia,numa_node=0,pci_id=10DE:27B8,vendor=nvidia}", 1)
+	assertNoMetric(t, got, "kubenpu_device_info{device=0000:65:00.0,driver=nvidia,")
 }
 
 func TestPruneContainers(t *testing.T) {

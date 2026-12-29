@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,6 +49,46 @@ func TestVfioVendorsRegistered(t *testing.T) {
 		if vendor == nil || vendor.Name() != name {
 			t.Errorf("GetVendor(%q) = %v, want %s", pciID, vendor, name)
 		}
+	}
+}
+
+func TestPrintDevices(t *testing.T) {
+	devices := []discovery.Device{
+		{DriverName: "i915", PciID: "8086:5917", PciAddress: "0000:00:02.0", NumaNode: "0", Nodes: []discovery.Node{{Major: 226}}},
+		{DriverName: "nvidia", PciAddress: "0000:65:00.0", NumaNode: "1", Nodes: []discovery.Node{{Major: 195}, {Major: 226, Minor: 1}}},
+	}
+
+	tests := []struct {
+		name string
+		hook string
+		want [][]string
+	}{
+		{"without NVIDIA", "", [][]string{
+			{"DRIVER", "PCI", "ID", "ADDRESS", "NODES", "VENDOR", "NUMA"},
+			{"i915", "8086:5917", "0000:00:02.0", "226:0", "i915", "0"},
+		}},
+		{"with NVIDIA", "fentry", [][]string{
+			{"DRIVER", "PCI", "ID", "ADDRESS", "NODES", "VENDOR", "NUMA", "HOOK"},
+			{"i915", "8086:5917", "0000:00:02.0", "226:0", "i915", "0", "-"},
+			{"nvidia", "-", "0000:65:00.0", "195:0,226:1", "nvidia", "1", "fentry"},
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out strings.Builder
+			printDevices(&out, devices[:len(tt.want)-1], tt.hook)
+
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(lines) != len(tt.want) {
+				t.Fatalf("printDevices() = %q, want %d lines", out.String(), len(tt.want))
+			}
+			for i, line := range lines {
+				if got := strings.Fields(line); !slices.Equal(got, tt.want[i]) {
+					t.Errorf("line %d = %q, want %q", i, got, tt.want[i])
+				}
+			}
+		})
 	}
 }
 

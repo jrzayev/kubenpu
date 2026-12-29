@@ -29,6 +29,7 @@ import (
 	_ "github.com/jrzayev/kubenpu/pkg/hw/habanalabs"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/i915"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/ivpu"
+	_ "github.com/jrzayev/kubenpu/pkg/hw/nvidia"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/qaic"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/tpu"
 	_ "github.com/jrzayev/kubenpu/pkg/hw/vfio"
@@ -107,12 +108,15 @@ func main() {
 	}
 
 	paths := discovery.Paths{
-		DriPath:        appConfig.DriPath,
-		AccelPath:      appConfig.AccelPath,
-		SysfsDriPath:   appConfig.SysfsDriPath,
-		SysfsAccelPath: appConfig.SysfsAccelPath,
-		SysfsVfioPath:  appConfig.SysfsVfioPath,
-		SysfsIommuPath: appConfig.SysfsIommuPath,
+		DriPath:         appConfig.DriPath,
+		AccelPath:       appConfig.AccelPath,
+		SysfsDriPath:    appConfig.SysfsDriPath,
+		SysfsAccelPath:  appConfig.SysfsAccelPath,
+		SysfsVfioPath:   appConfig.SysfsVfioPath,
+		SysfsIommuPath:  appConfig.SysfsIommuPath,
+		SysfsPciPath:    appConfig.SysfsPciPath,
+		ProcNvidiaPath:  appConfig.ProcNvidiaPath,
+		ProcDevicesPath: appConfig.ProcDevicesPath,
 	}
 
 	devices, err := discovery.Discover(paths, vfioPciIDs)
@@ -120,10 +124,17 @@ func main() {
 		log.Fatal(err)
 	}
 
-	drmDevices := slices.DeleteFunc(slices.Clone(devices), discovery.Device.IsVfio)
+	drmDevices := slices.DeleteFunc(slices.Clone(devices), func(d discovery.Device) bool {
+		return d.IsVfio() || d.IsNvidia()
+	})
+
+	var nvidiaNodes *nvidiaDevices
+	if discovery.HasNvidia(devices, paths) {
+		nvidiaNodes = newNvidiaDevices(paths, collector, devices)
+	}
 
 	var l *loader.Loader
-	if len(drmDevices) > 0 || len(devices) == 0 {
+	if len(drmDevices) > 0 || (len(devices) == 0 && nvidiaNodes == nil) {
 		l, err = loader.NewLoader(*debugFlag)
 	} else {
 		err = loader.CheckKernel()
@@ -149,6 +160,10 @@ func main() {
 		vendor := hw.GetVendor(device)
 		if vendor == nil {
 			log.Printf("Found unknown device: %v", device)
+			continue
+		}
+
+		if device.IsNvidia() {
 			continue
 		}
 
@@ -275,12 +290,16 @@ func main() {
 	var access *accessControl
 	var podInfo func(cgroupID uint64) (podmap.ContainerInfo, bool)
 	if accessPolicy.Active() {
-		access, err = startLSM(appConfig, accessPolicy, deviceMap, *debugFlag)
+		protected := nvidiaNodes.withNodes(deviceMap)
+		access, err = startLSM(appConfig, accessPolicy, protected, *debugFlag)
 		if err != nil {
 			log.Fatalf("lsm: access control not started: %v", err)
 		}
 
-		log.Printf("lsm: access control attached: %s devices=%d", accessPolicy, len(deviceMap))
+		log.Printf("lsm: access control attached: %s devices=%d", accessPolicy, len(protected))
+		if nvidiaNodes != nil {
+			nvidiaNodes.access = access.tracer
+		}
 
 		defer func(a *accessControl) {
 			if cerr := a.Close(); cerr != nil {
@@ -291,6 +310,30 @@ func main() {
 		podInfo = access.syncer.PodInfo
 		droppedSources = append(droppedSources, access.tracer.DroppedEvents)
 		collector.SetAccessPolicyMode(accessPolicy.Mode())
+	}
+
+	var nvidiaTracer *nvidiaMonitor
+	if nvidiaNodes != nil {
+		var nerr error
+		nvidiaTracer, nerr = startNvidia(nvidiaNodes, appConfig.SysfsModulePath, collector, containerInfo,
+			appConfig.Interval, *debugFlag)
+		if nerr != nil {
+			log.Printf("nvidia: hooks not attached, NVIDIA devices are not traced: %v", nerr)
+		} else {
+			defer func() {
+				if cerr := nvidiaTracer.Close(); cerr != nil {
+					log.Print(cerr)
+				}
+			}()
+
+			droppedSources = append(droppedSources, nvidiaTracer.tracer.DroppedEvents)
+			skippedSources = append(skippedSources, nvidiaTracer.tracer.SkippedEvents)
+			collector.SetUnreadableCallsSource(nvidiaTracer.tracer.UnreadableCalls)
+		}
+
+		if l == nil && len(vfioDevices) == 0 && !nvidiaTracer.usable() {
+			log.Fatal("nvidia: no hooks attached, nothing to trace")
+		}
 	}
 
 	if len(vfioDevices) > 0 {
@@ -307,7 +350,7 @@ func main() {
 
 			droppedSources = append(droppedSources, monitor.tracer.DroppedEvents)
 			skippedSources = append(skippedSources, monitor.tracer.SkippedEvents)
-		case l == nil:
+		case l == nil && !nvidiaTracer.usable():
 			log.Fatalf("vfio: hooks not attached: %v", verr)
 		default:
 			log.Printf("vfio: hooks not attached, VFIO devices are not traced: %v", verr)
@@ -412,6 +455,12 @@ func main() {
 				log.Printf("Error closing access ring buffer reader: %v", cerr)
 			}
 		}
+
+		if nvidiaTracer != nil {
+			if cerr := nvidiaTracer.tracer.CloseReader(); cerr != nil {
+				log.Printf("Error closing nvidia ring buffer reader: %v", cerr)
+			}
+		}
 	}()
 
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
@@ -424,6 +473,7 @@ func main() {
 
 	events := &pipeline{
 		devices:       deviceMap,
+		nvidia:        nvidiaNodes,
 		collector:     collector,
 		containerInfo: containerInfo,
 		podInfo:       podInfo,
@@ -490,7 +540,27 @@ func main() {
 		}()
 	}
 
-	holders, err := snapshotOpenDevices(deviceMap, *debugFlag)
+	if nvidiaTracer != nil {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+
+			for {
+				event, rerr := nvidiaTracer.tracer.ReadEvent()
+				if errors.Is(rerr, ringbuf.ErrClosed) {
+					return
+				}
+				if rerr != nil {
+					readErrors.Print(rerr)
+					continue
+				}
+
+				enqueue(queueItem{ioctl: event})
+			}
+		}()
+	}
+
+	holders, err := snapshotOpenDevices(nvidiaNodes.withNodes(deviceMap), *debugFlag)
 	if err != nil {
 		log.Printf("devices open at start not available: %v", err)
 	}
