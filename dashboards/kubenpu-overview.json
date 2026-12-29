@@ -1064,6 +1064,213 @@
           }
         }
       ]
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "Access control",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 47
+      },
+      "panels": [
+        {
+          "id": 19,
+          "type": "stat",
+          "title": "Nodes by mode",
+          "description": "How many agents run with an access policy. audit only records a denial, enforce blocks the open. Empty when the policy is off.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 0,
+            "y": 48
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "textMode": "value_and_name"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "count by (mode) (kubenpu_access_policy_info{node=~\"$node\"})",
+              "legendFormat": "{{mode}}",
+              "refId": "A",
+              "range": true
+            }
+          ]
+        },
+        {
+          "id": 20,
+          "type": "stat",
+          "title": "Denied opens",
+          "description": "Device opens the policy forbids, in the selected range. In audit mode they still succeed. The counter keeps its value until the pod is gone, so earlier denials of a running pod are included.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 4,
+            "x": 0,
+            "y": 52
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "auto",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(max_over_time(kubenpu_access_denied_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}[$__range])) or vector(0)",
+              "legendFormat": "",
+              "refId": "A",
+              "range": true
+            }
+          ]
+        },
+        {
+          "id": 21,
+          "type": "table",
+          "title": "Denied opens by pod",
+          "description": "Pods that tried to open a device the policy forbids. Click a pod to open it.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 20,
+            "x": 4,
+            "y": 48
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "pod"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Open this pod",
+                        "url": "/d/kubenpu-pod/kubenpu-pod?${datasource:queryparam}&${node:queryparam}&var-namespace=${__data.fields.namespace}&var-pod=${__data.fields.pod}&${__url_time_range}"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": [
+              {
+                "displayName": "denied opens",
+                "desc": true
+              }
+            ]
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum by (node, namespace, pod, device, vendor, mode) (max_over_time(kubenpu_access_denied_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}[$__range]))",
+              "legendFormat": "",
+              "refId": "A",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "renameByName": {
+                  "Value": "denied opens"
+                }
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
