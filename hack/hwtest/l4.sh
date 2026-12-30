@@ -2,7 +2,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 vendor=nvidia
-worker_program=cuda.py
+worker_program=l4.py
 host_python=python3
 runtime_class=$(load runtime null)
 pod_environment=(NVIDIA_VISIBLE_DEVICES=all 'NVIDIA_DRIVER_CAPABILITIES=compute,utility')
