@@ -774,7 +774,11 @@
         "y": 23
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "custom": {
+            "minWidth": 110
+          }
+        },
         "overrides": []
       },
       "options": {
@@ -810,6 +814,14 @@
               "container": true,
               "namespace": true,
               "pod": true
+            },
+            "indexByName": {
+              "node": 0,
+              "device": 1,
+              "vendor": 2,
+              "driver": 3,
+              "pci_id": 4,
+              "numa_node": 5
             },
             "renameByName": {}
           }
@@ -1499,7 +1511,8 @@
           "expr": "count by (mode) (kubenpu_access_policy_info{node=~\"$node\"})",
           "legendFormat": "{{mode}}",
           "refId": "A",
-          "range": true
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1558,7 +1571,8 @@
           "expr": "sum(max_over_time(kubenpu_access_denied_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}[$__range])) or vector(0)",
           "legendFormat": "",
           "refId": "A",
-          "range": true
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1578,7 +1592,11 @@
         "y": 74
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "custom": {
+            "minWidth": 110
+          }
+        },
         "overrides": [
           {
             "matcher": {

@@ -1416,7 +1416,7 @@
             "drawStyle": "line",
             "lineWidth": 1,
             "fillOpacity": 10,
-            "showPoints": "never",
+            "showPoints": "auto",
             "stacking": {
               "mode": "none",
               "group": "A"
