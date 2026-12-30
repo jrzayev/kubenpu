@@ -51,7 +51,7 @@ func (a *agent) run() error {
 
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
 	defer stopPrune()
-	go pruneSeries(pruneCtx, a.collector, a.listContainers)
+	go pruneSeries(pruneCtx, a.collector, a.listContainers, a.newDevices.check)
 
 	a.processEvents(stopped)
 

@@ -131,9 +131,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
+        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open|kubenpu_access_denied_total\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
         "query": {
-          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
+          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open|kubenpu_access_denied_total\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
@@ -234,7 +234,7 @@
       "id": 3,
       "type": "stat",
       "title": "Pods using accelerators",
-      "description": "Pods that made at least one counted call in the interval, or hold a VFIO device now.",
+      "description": "Pods that made at least one counted call in the interval, or hold a VFIO device or GPU memory now.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -282,7 +282,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count(count by (namespace, pod) (rate(kubenpu_ioctl_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}[$__rate_interval]) > 0) or count by (namespace, pod) (kubenpu_device_open{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"} > 0)) or vector(0)",
+          "expr": "count(count by (namespace, pod) (rate(kubenpu_ioctl_total{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}[$__rate_interval]) > 0) or count by (namespace, pod) (kubenpu_device_open{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"} > 0) or count by (namespace, pod) (kubenpu_gpu_memory_allocated_bytes{node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"} > 0)) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -293,7 +293,7 @@
       "id": 4,
       "type": "stat",
       "title": "Submits",
-      "description": "Work submissions per second.",
+      "description": "Work submissions per second. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted, so 0 does not mean that they are idle.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -546,7 +546,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Submits by pod",
-      "description": "Work submissions per second. Click a line to open the pod.",
+      "description": "Work submissions per second. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted. Click a line to open the pod.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -674,7 +674,7 @@
       "id": 11,
       "type": "table",
       "title": "Top pods in range",
-      "description": "Pods with the most submissions in the selected time range. Click a pod to open it.",
+      "description": "Pods with the most submissions in the selected time range. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted. Click a pod to open it.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -820,7 +820,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Submits by device",
-      "description": "Work submissions per second, per device. device is the PCI address.",
+      "description": "Work submissions per second, per device. device is the PCI address. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

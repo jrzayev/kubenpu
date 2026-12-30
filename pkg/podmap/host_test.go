@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+const containerID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func TestUnitFromCgroupPath(t *testing.T) {
 	tests := []struct {
@@ -58,6 +61,19 @@ func TestUnitName(t *testing.T) {
 		{"app-com.google.Chrome-3141.scope", "com.google.Chrome"},
 		{`app-gnome-terminator\x2drs-2890.scope`, "terminator-rs"},
 		{"", ""},
+		{"docker-" + containerID + ".scope", "docker-0123456789ab"},
+		{"libpod-" + containerID + ".scope", "libpod-0123456789ab"},
+		{"libpod-conmon-" + containerID + ".scope", "libpod-conmon-0123456789ab"},
+		{"cri-containerd-" + containerID + ".scope", "cri-containerd-0123456789ab"},
+		{"crio-" + containerID + ".scope", "crio-0123456789ab"},
+		{containerID + ".scope", "0123456789ab"},
+		{"docker-" + containerID + ".service", "docker-" + containerID},
+		{"docker-" + containerID[1:] + ".scope", "docker-" + containerID[1:]},
+		{"docker-" + containerID + "0.scope", "docker-" + containerID + "0"},
+		{"docker-" + strings.ToUpper(containerID) + ".scope", "docker-" + strings.ToUpper(containerID)},
+		{"docker-" + containerID + "-1.scope", "docker-" + containerID + "-1"},
+		{"run-r" + containerID[:32] + ".scope", "run-r" + containerID[:32]},
+		{"docker.service", "docker"},
 	}
 
 	for _, tt := range tests {
@@ -360,6 +376,51 @@ func TestHostMapListContainers(t *testing.T) {
 
 	if _, ok := got[want]; !ok {
 		t.Errorf("container %+v not found in result: %+v", want, got)
+	}
+}
+
+func TestHostMapShortContainerID(t *testing.T) {
+	cgroupRoot := t.TempDir()
+	procRoot := t.TempDir()
+
+	scope := filepath.Join("system.slice", "docker-"+containerID+".scope")
+	nested := filepath.Join(scope, "worker")
+	if err := os.MkdirAll(filepath.Join(cgroupRoot, nested), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	process := filepath.Join(procRoot, "42")
+	if err := os.MkdirAll(process, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"comm": "ollama\n", "cgroup": "0::/" + nested + "\n"} {
+		if err := os.WriteFile(filepath.Join(process, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := ContainerInfo{Namespace: "_host", PodName: "docker-0123456789ab", ContainerName: "ollama"}
+	for _, path := range []string{scope, nested} {
+		got, infoErr := h.ContainerInfo(inodeOf(t, filepath.Join(cgroupRoot, path)), 42)
+		if infoErr != nil {
+			t.Fatal(infoErr)
+		}
+		if got != want {
+			t.Errorf("ContainerInfo(%s) = %+v, want %+v", path, got, want)
+		}
+	}
+
+	containers, err := h.ListContainers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := containers[want]; !ok || len(containers) != 1 {
+		t.Errorf("ListContainers() = %+v, want only %+v", containers, want)
 	}
 }
 

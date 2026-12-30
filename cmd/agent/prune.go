@@ -14,7 +14,7 @@ const (
 )
 
 func pruneSeries(ctx context.Context, collector *metrics.Collector,
-	listContainers func() (map[podmap.ContainerInfo]struct{}, error)) {
+	listContainers func() (map[podmap.ContainerInfo]struct{}, error), checkDevices func()) {
 	ticker := time.NewTicker(pruneInterval)
 	defer ticker.Stop()
 
@@ -30,6 +30,7 @@ func pruneSeries(ctx context.Context, collector *metrics.Collector,
 		if err := pruneOnce(collector, listContainers, time.Now()); err != nil {
 			listErrors.Print(err)
 		}
+		checkDevices()
 	}
 }
 

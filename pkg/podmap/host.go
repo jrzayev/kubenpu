@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+const (
+	containerIDLength      = 64
+	shortContainerIDLength = 12
+)
+
 type HostMap struct {
 	index    *Index
 	procRoot string
@@ -39,9 +44,8 @@ func unitName(unit string) string {
 		return ""
 	}
 
-	if strings.HasSuffix(unit, ".scope") &&
-		strings.HasPrefix(unit, "app-") {
-
+	isScope := strings.HasSuffix(unit, ".scope")
+	if isScope && strings.HasPrefix(unit, "app-") {
 		unit = strings.TrimSuffix(unit, ".scope")
 		parts := strings.Split(unit, "-")
 
@@ -55,7 +59,21 @@ func unitName(unit string) string {
 		unit = strings.TrimSuffix(unit, ".scope")
 	}
 
-	return strings.ReplaceAll(unit, `\x2d`, "-")
+	unit = strings.ReplaceAll(unit, `\x2d`, "-")
+	if isScope {
+		unit = shortenContainerID(unit)
+	}
+
+	return unit
+}
+
+func shortenContainerID(name string) string {
+	start := strings.LastIndex(name, "-") + 1
+	if id := name[start:]; len(id) != containerIDLength || !isHex(id) {
+		return name
+	}
+
+	return name[:start+shortContainerIDLength]
 }
 
 func processName(procRoot string, tgid uint32) string {

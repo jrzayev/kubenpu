@@ -131,9 +131,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
+        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open|kubenpu_access_denied_total\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
         "query": {
-          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
+          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open|kubenpu_access_denied_total\", node=~\"$node\", vendor=~\"$vendor\"}, namespace)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
@@ -163,9 +163,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
+        "definition": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open|kubenpu_access_denied_total\", node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
         "query": {
-          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open\", node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
+          "query": "label_values({__name__=~\"kubenpu_ioctl_total|kubenpu_device_open|kubenpu_access_denied_total\", node=~\"$node\", vendor=~\"$vendor\", namespace=~\"$namespace\"}, pod)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
@@ -394,7 +394,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Submits by pod",
-      "description": "Work submissions per second.",
+      "description": "Work submissions per second. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -697,7 +697,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Submit latency p95 by pod",
-      "description": "Time spent inside a submit call.",
+      "description": "Time spent inside a submit call. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -755,7 +755,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Time since last submit",
-      "description": "How long ago the pod last sent work to a device.",
+      "description": "How long ago the pod last sent work to a device. NVIDIA, AMD compute (ROCm) and VFIO devices start work without a driver call and are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

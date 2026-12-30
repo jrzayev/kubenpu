@@ -58,6 +58,7 @@ type agent struct {
 	nodes       map[deviceNode]deviceMeta
 	jobMinors   map[string]uint32
 	deviceStats *deviceStatsReader
+	newDevices  *newDevices
 
 	loader *loader.Loader
 	jobs   []*jobtrace.Tracer
@@ -178,7 +179,10 @@ func (a *agent) discoverDevices() error {
 		ProcDevicesPath: a.config.ProcDevicesPath,
 	}
 
-	devices, err := discovery.Discover(paths, a.vfioPciIDs)
+	discover := func() ([]discovery.Device, error) { return discovery.Discover(paths, a.vfioPciIDs) }
+	a.newDevices = watchNewDevices(discover, a.isMonitored, paths.DriPath, paths.AccelPath, paths.SysfsVfioPath)
+
+	devices, err := discover()
 	if err != nil {
 		return err
 	}
@@ -198,6 +202,18 @@ func (a *agent) discoverDevices() error {
 	}
 
 	return nil
+}
+
+func (a *agent) isMonitored(device discovery.Device) bool {
+	if device.IsNvidia() && a.nvidiaNodes != nil || device.IsAmdgpu() && a.amdNodes != nil {
+		return true
+	}
+
+	return slices.ContainsFunc(a.devices, func(d discovery.Device) bool { return d.PciAddress == device.PciAddress }) &&
+		!slices.ContainsFunc(device.Nodes, func(node discovery.Node) bool {
+			_, ok := a.nodes[deviceNode{major: node.Major, minor: node.Minor}]
+			return !ok
+		})
 }
 
 func (a *agent) allNodes() map[deviceNode]deviceMeta {
