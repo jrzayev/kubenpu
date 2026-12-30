@@ -422,3 +422,53 @@ func TestNvidiaReaderLogsOldContainerOnce(t *testing.T) {
 		t.Errorf("log has %d lines, want 1: %q", got, output.String())
 	}
 }
+
+func TestNvidiaReaderForgetsOldContainer(t *testing.T) {
+	const nestedCgroup = 100
+
+	source := &fakeNvidiaSource{}
+	gone := make(map[uint64]error)
+	reader := newNvidiaReader(source, metrics.NewCollector(), func(cgroupID uint64, _ uint32) (podmap.ContainerInfo, error) {
+		pod := fmt.Sprintf("pod-%d", cgroupID%nestedCgroup)
+		return podmap.ContainerInfo{Namespace: "ns", PodName: pod, ContainerName: "app"}, gone[cgroupID]
+	})
+
+	var output strings.Builder
+	log.SetOutput(&output)
+	defer log.SetOutput(os.Stderr)
+
+	read := func(step string, wantLines, wantLogged int, processes ...nvidia.Process) {
+		t.Helper()
+
+		source.memory.Processes = make(map[nvidia.Process]nvidia.Unknown)
+		for _, process := range processes {
+			source.memory.Processes[process] = nvidia.UnknownStartedBefore
+		}
+		if err := reader.Read(); err != nil {
+			t.Fatalf("%s: Read() error = %v", step, err)
+		}
+		if lines := strings.Count(output.String(), "\n"); lines != wantLines || len(reader.logged) != wantLogged {
+			t.Errorf("%s: %d lines and %d logged containers, want %d and %d", step, lines, len(reader.logged), wantLines, wantLogged)
+		}
+	}
+
+	read("process in a nested cgroup", 1, 1, nvidia.Process{CgroupID: nestedCgroup + 1, TGID: 9})
+	gone[nestedCgroup+1] = podmap.ErrNotIndexed
+	read("two processes", 1, 1, nvidia.Process{CgroupID: 1, TGID: 10}, nvidia.Process{CgroupID: 1, TGID: 11})
+	read("one of them ended", 1, 1, nvidia.Process{CgroupID: 1, TGID: 11})
+	read("no process, the container is still there", 1, 1)
+	read("new process in the same container", 1, 1, nvidia.Process{CgroupID: 1, TGID: 12})
+
+	gone[1] = errors.New("no answer")
+	read("the container runtime does not answer", 1, 1)
+	gone[1] = nil
+	read("new process after that", 1, 1, nvidia.Process{CgroupID: 1, TGID: 13})
+
+	gone[1] = fmt.Errorf("get container info: %w", podmap.ErrContainerNotFound)
+	read("the container is gone", 1, 0)
+
+	for cgroupID := uint64(2); cgroupID < 50; cgroupID++ {
+		gone[cgroupID-1] = podmap.ErrNotIndexed
+		read("new pod after a driver reload", int(cgroupID), 1, nvidia.Process{CgroupID: cgroupID, TGID: uint32(cgroupID)})
+	}
+}

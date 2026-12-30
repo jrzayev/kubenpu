@@ -320,15 +320,19 @@ func (r *vfioReader) process(key vfio.Process, now time.Time) *vfioProcess {
 }
 
 func (r *vfioReader) forget(now time.Time) {
+	counts := make(map[vfio.InterruptID]*vfioCount, len(r.counts))
 	for id, count := range r.counts {
-		if now.Sub(count.readAt) >= vfioRetention {
-			delete(r.counts, id)
+		if now.Sub(count.readAt) < vfioRetention {
+			counts[id] = count
 		}
 	}
+	r.counts = counts
 
+	processes := make(map[vfio.Process]*vfioProcess, len(r.processes))
 	for key, process := range r.processes {
-		if !process.readAt.Equal(now) {
-			delete(r.processes, key)
+		if process.readAt.Equal(now) {
+			processes[key] = process
 		}
 	}
+	r.processes = processes
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -617,4 +618,40 @@ func TestVfioReaderRun(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run() does not return after cancel")
 	}
+}
+
+func TestVfioReaderReleasesMemory(t *testing.T) {
+	const limit = 1 << 20
+	rt := newVfioReaderTest(t)
+
+	before := liveHeap()
+	for i := range uint32(100_000) {
+		rt.source.interrupts = append(rt.source.interrupts, interruptsOf(rt.addProcess(i, ""), uint64(i), 1))
+	}
+	if err := rt.reader.Read(rt.now); err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	if used := liveHeap() - before; used < 10*limit {
+		t.Fatalf("interrupts of 100000 processes use %d bytes, want at least %d", used, 10*limit)
+	}
+
+	rt.source.interrupts = nil
+	for range 3 {
+		rt.now = rt.now.Add(vfioRetention)
+		if err := rt.reader.Read(rt.now); err != nil {
+			t.Fatalf("Read() error = %v", err)
+		}
+	}
+	if left := liveHeap() - before; left > limit {
+		t.Errorf("%d bytes are left after all processes ended, want at most %d", left, limit)
+	}
+	runtime.KeepAlive(rt)
+}
+
+func liveHeap() int64 {
+	runtime.GC()
+
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return int64(stats.HeapAlloc)
 }

@@ -36,7 +36,7 @@ type nvidiaReader struct {
 	collector     *metrics.Collector
 	containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	errors        *rateLimitedLogger
-	logged        map[unknownMemory]struct{}
+	logged        map[unknownMemory]nvidia.Process
 }
 
 type unknownMemory struct {
@@ -213,7 +213,7 @@ func newNvidiaReader(source nvidiaSource, collector *metrics.Collector,
 		collector:     collector,
 		containerInfo: containerInfo,
 		errors:        newRateLimitedLogger(errorLogInterval),
-		logged:        make(map[unknownMemory]struct{}),
+		logged:        make(map[unknownMemory]nvidia.Process),
 	}
 }
 
@@ -254,20 +254,27 @@ func (r *nvidiaReader) logUnknown(processes map[nvidia.Process]nvidia.Unknown,
 		if reason == nvidia.UnknownStartedBefore {
 			entry.process = nvidia.Process{}
 		}
-		if _, ok := r.logged[entry]; ok {
+		_, logged := r.logged[entry]
+		r.logged[entry] = process
+		if logged {
 			continue
 		}
 
-		r.logged[entry] = struct{}{}
 		log.Printf("nvidia: GPU memory of process %d in %s is unknown: %s", process.TGID,
 			path.Join(container.Namespace, container.Pod, container.Name), reason)
 	}
 
-	for entry := range r.logged {
-		if _, ok := processes[entry.process]; !ok && entry.process != (nvidia.Process{}) {
+	for entry, process := range r.logged {
+		if _, ok := processes[process]; !ok && (entry.process == process || !r.containerExists(process)) {
 			delete(r.logged, entry)
 		}
 	}
+}
+
+func (r *nvidiaReader) containerExists(process nvidia.Process) bool {
+	_, err := r.containerInfo(process.CgroupID, process.TGID)
+
+	return err == nil || dropReason(err) == metrics.ReasonLookupError
 }
 
 func sumGPUMemory(memory nvidia.Memory, containers map[nvidia.Process]metrics.Container) map[metrics.Target]uint64 {

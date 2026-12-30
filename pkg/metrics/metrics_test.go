@@ -3,6 +3,7 @@ package metrics
 import (
 	"errors"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -536,4 +537,35 @@ func TestPruneContainers(t *testing.T) {
 
 		assertMetric(t, gather(t, c), podA, 2)
 	})
+}
+
+func TestPruneContainersReleasesMemory(t *testing.T) {
+	const limit = 1 << 20
+	c := NewCollector()
+	now := time.Unix(1000, 0)
+
+	before := liveHeap()
+	for i := range 100_000 {
+		c.RecordIoctl(testTarget("pod-"+strconv.Itoa(i)), IoctlCall{Kind: "submit"})
+	}
+	if used := liveHeap() - before; used < 10*limit {
+		t.Fatalf("100000 containers use %d bytes, want at least %d", used, 10*limit)
+	}
+
+	for range 3 {
+		c.PruneContainers(nil, now, time.Minute)
+		now = now.Add(time.Minute)
+	}
+	if left := liveHeap() - before; left > limit {
+		t.Errorf("%d bytes are left after all containers are gone, want at most %d", left, limit)
+	}
+	runtime.KeepAlive(c)
+}
+
+func liveHeap() int64 {
+	runtime.GC()
+
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return int64(stats.HeapAlloc)
 }

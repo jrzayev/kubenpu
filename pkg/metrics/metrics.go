@@ -761,28 +761,31 @@ func (c *Collector) PruneContainers(live map[Container]struct{}, now time.Time, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for t := range c.targets {
+	targets := make(map[Target]*targetSeries, len(c.targets))
+	for t, series := range c.targets {
 		if _, ok := live[t.Container]; ok {
 			delete(c.absentSince, t.Container)
+			targets[t] = series
 			continue
 		}
 
 		since, ok := c.absentSince[t.Container]
 		if !ok {
 			c.absentSince[t.Container] = now
-			continue
 		}
-
-		if now.Sub(since) >= retention {
-			delete(c.targets, t)
+		if !ok || now.Sub(since) < retention {
+			targets[t] = series
 		}
 	}
+	c.targets = targets
 
+	absentSince := make(map[Container]time.Time, len(c.absentSince))
 	for container, since := range c.absentSince {
-		if now.Sub(since) >= retention {
-			delete(c.absentSince, container)
+		if now.Sub(since) < retention {
+			absentSince[container] = since
 		}
 	}
+	c.absentSince = absentSince
 }
 
 func (c *Collector) IncEventsDropped(reason string) {
