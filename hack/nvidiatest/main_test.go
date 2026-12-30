@@ -7,7 +7,7 @@ import (
 )
 
 func TestValidate(t *testing.T) {
-	valid := config{driver: driverNvidia, modules: "modules", agent: "agent", memoryMiB: 4, hold: time.Second}
+	valid := config{driver: driverNvidia, modules: "modules", agent: "agent", memoryMiB: 4, hold: time.Second, rounds: 1}
 
 	tests := []struct {
 		name    string
@@ -24,6 +24,14 @@ func TestValidate(t *testing.T) {
 		{"too much memory", func(c *config) { c.memoryMiB = maxMemoryMiB + 1 }, true},
 		{"negative hold", func(c *config) { c.hold = -time.Second }, true},
 		{"agent without modules", func(c *config) { c.modules = "" }, true},
+		{"cost", func(c *config) { c.agent, c.cost = "", "none,kprobe,fentry" }, false},
+		{"cost with agent", func(c *config) { c.cost = methodNone }, true},
+		{"cost without rounds", func(c *config) { c.agent, c.cost, c.rounds = "", methodNone, 0 }, true},
+		{"cost with unknown hook", func(c *config) { c.agent, c.cost = "", "none,uprobe" }, true},
+		{"tracepoint of nvidia", func(c *config) { c.agent, c.cost = "", methodTracepoint }, true},
+		{"tracepoint of nvidia_rs", func(c *config) {
+			c.agent, c.driver, c.cost = "", driverNvidiaRs, methodTracepoint
+		}, false},
 	}
 
 	for _, tt := range tests {
@@ -67,6 +75,18 @@ func TestArgumentSizes(t *testing.T) {
 func TestRequest(t *testing.T) {
 	if got, want := request(escAlloc, 48), uintptr(0xC030462B); got != want {
 		t.Errorf("request() = %#x, want %#x", got, want)
+	}
+}
+
+func TestCostSummary(t *testing.T) {
+	empty := &costMethod{}
+	if empty.median() != 0 || empty.mean() != 0 {
+		t.Errorf("without calls median = %s and mean = %s, want 0", empty.median(), empty.mean())
+	}
+
+	m := &costMethod{times: []time.Duration{9, 1, 2}}
+	if m.median() != 2 || m.mean() != 4 {
+		t.Errorf("median = %d and mean = %d, want 2 and 4", m.median(), m.mean())
 	}
 }
 

@@ -1,0 +1,668 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+key=$HOME/.ssh/id_rsa
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/kubenpu-hwtest
+remote=/opt/kubenpu-hwtest
+service=kubenpu-hwtest
+
+k3s_url=https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s
+k3s_sum=ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
+helm_url=https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz
+helm_sum=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+
+listen=192.168.2.222
+minutes=120
+patience=15
+output=$HOME/kubenpu-hwtest
+machine=${1:-}
+variables=()
+service_environment=()
+project=
+zone=
+target=
+tunnel=
+problem=
+exists=no
+connected=no
+timer=no
+interrupts=0
+
+case $machine in
+  tpu) directory=tpu port=18081 ;;
+  l4) directory=nvidia-l4 port=18082 ;;
+  amd) directory=amd-mi300x port=18083 ;;
+  *) directory='' port='' ;;
+esac
+unit=kubenpu-hwtest-$machine
+project_directory=$repo/hack/terraform/$directory
+
+variable_names() {
+  [[ -z $directory ]] || sed -n 's/^variable "\(.*\)".*/\1/p' "$project_directory/variables.tf"
+}
+
+usage() {
+  cat << USAGE
+usage: hack/hwtest/run.sh tpu|l4|amd [options]
+
+  --listen ADDRESS    address of the metrics tunnel, default 192.168.2.222
+  --port PORT         port of the metrics tunnel, default 18081 for tpu, 18082 for l4, 18083 for amd
+  --minutes MINUTES   the timer destroys the machine after this time, default 120
+  --patience MINUTES  stop waiting when the machine does not answer for this time, default 15
+  --output DIRECTORY  directory for the reports, default ~/kubenpu-hwtest
+USAGE
+
+  if [[ -n $directory ]]; then
+    echo
+    echo "Terraform variables, the defaults are in hack/terraform/$directory/variables.tf:"
+    variable_names | tr _ - | sed 's/^/  --/'
+  fi
+}
+
+say() {
+  printf '\n== %s\n' "$*"
+}
+
+die() {
+  printf '\nERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+read_options() {
+  local name environment options=()
+
+  while (($#)); do
+    if [[ $1 == --*=* ]]; then
+      set -- "${1%%=*}" "${1#*=}" "${@:2}"
+    fi
+    if [[ $1 == --help ]]; then
+      usage
+      exit 0
+    fi
+    name=${1#--}
+    name=${name//-/_}
+    if [[ $1 != --* ]] || (($# < 2)); then
+      usage >&2
+      exit 1
+    fi
+
+    case $1 in
+      --listen) listen=$2 ;;
+      --port) port=$2 ;;
+      --minutes) minutes=$2 ;;
+      --patience) patience=$2 ;;
+      --output) output=$2 ;;
+      *)
+        if ! variable_names | grep -x -- "$name" > /dev/null; then
+          usage >&2
+          exit 1
+        fi
+        options+=(-var "$name=$2")
+        ;;
+    esac
+    shift 2
+  done
+
+  while IFS= read -r name; do
+    environment=TF_VAR_$name
+    [[ -z ${!environment:-} ]] || variables+=(-var "$name=${!environment}")
+  done < <(variable_names)
+  variables+=("${options[@]}")
+
+  for name in PATH GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CONFIG TF_CLI_CONFIG_FILE TF_DATA_DIR TF_WORKSPACE \
+    HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    [[ -z ${!name:-} ]] || service_environment+=("$name=${!name}")
+  done
+
+  [[ $port$minutes$patience =~ ^[0-9]+$ ]] || die '--port, --minutes and --patience are numbers'
+  ((minutes >= 30)) || die '--minutes must be 30 or more'
+}
+
+tf() {
+  terraform -chdir="$project_directory" "$@"
+}
+
+terraform_value() {
+  local value
+
+  value=$(tf console "${variables[@]}" <<< "var.$1" 2> /dev/null) || return 1
+  [[ $value == \"*\" ]] || return 1
+  value=${value#\"}
+  printf '%s\n' "${value%\"}"
+}
+
+cloud_list() {
+  local token url answer
+
+  case $machine in
+    tpu)
+      gcloud compute tpus tpu-vm list --project "$project" --zone "$zone" --format='value(name)' |
+        sed -n 's|^\(.*/\)\{0,1\}kubenpu-tpu$|TPU VM kubenpu-tpu|p'
+      ;;
+    l4)
+      gcloud compute instances list --project "$project" --filter='name=gpu' --format='value(name)' | sed 's/^/instance /' &&
+        gcloud compute disks list --project "$project" --filter='name=gpu' --format='value(name)' | sed 's/^/disk /'
+      ;;
+    amd)
+      token=$(tr -d '[:space:]' < "$HOME/.config/digitalocean/token") || return 1
+      for url in 'droplets?type=gpus&' 'droplets?' 'firewalls?' 'account/keys?'; do
+        answer=$(curl -fsS --max-time 30 --config - <<< "header = \"Authorization: Bearer $token\"
+url = \"https://api.digitalocean.com/v2/${url}per_page=200\"") || return 1
+        [[ $answer != *'"name":"kubenpu-amd-mi300x"'* ]] || echo "kubenpu-amd-mi300x in ${url%%\?*}"
+      done
+      ;;
+  esac
+}
+
+leftovers() {
+  tf state list 2> /dev/null | grep -v '^data[.]' | sed 's/^/terraform state: /'
+  cloud_list
+}
+
+check_key() {
+  [[ -r $key && -r $key.pub ]] || die "$key or $key.pub is missing"
+  if ! ssh-keygen -y -P '' -f "$key" > /dev/null 2>&1 &&
+    ! ssh-add -L 2> /dev/null | grep -F "$(cut -d' ' -f2 "$key.pub")" > /dev/null; then
+    die "$key has a passphrase, add it to the SSH agent first: ssh-add $key"
+  fi
+}
+
+check_laptop() {
+  local command commands=(docker git ssh ssh-keygen terraform systemctl systemd-run curl tar gzip sha256sum flock ip ss)
+
+  [[ $machine == amd ]] || commands+=(gcloud)
+  for command in "${commands[@]}"; do
+    command -v "$command" > /dev/null || die "$command is missing"
+  done
+
+  docker info > /dev/null 2>&1 || die 'docker does not work for this user'
+  systemctl --user show-environment > /dev/null 2>&1 || die 'systemd does not run timers for this user, log in as a normal user'
+  check_key
+  ip -o address | awk '{ sub(/\/.*/, "", $4); print $4 }' | grep -xF -- "$listen" > /dev/null ||
+    die "$listen is not an address of this computer, use --listen"
+  [[ -z $(ss -Hltn "sport = :$port") ]] || die "port $port is in use, use --port"
+
+  git -C "$repo" cat-file -e HEAD:hack/hwtest/lib.sh 2> /dev/null || die 'hack/hwtest is not in the current commit'
+  git -C "$repo" diff --quiet HEAD || die 'there are changes that are not committed, the test uses the current commit'
+  if [[ $(loginctl show-user "$(id -un)" -P Linger 2> /dev/null) != yes ]]; then
+    echo "The timer stops when you log out. To keep it running: loginctl enable-linger"
+  fi
+}
+
+cloud_values() {
+  tf init -input=false -no-color > "$results/init.log" 2>&1 || die "terraform init failed, see $results/init.log"
+  [[ $machine != amd ]] || return 0
+  project=$(terraform_value project) || die 'use --project'
+  zone=$(terraform_value zone) || die 'use --zone'
+}
+
+check_cloud() {
+  local found
+
+  found=$(cloud_list) || die 'the list of machines cannot be read, check your cloud login'
+  [[ -z $found ]] || die "this exists already, but Terraform does not know it: $(paste -sd, <<< "$found")"
+
+  if ! systemd-run --user --quiet --wait --pipe --collect "${service_environment[@]/#/--setenv=}" \
+    "$terraform" -chdir="$project_directory" plan -input=false -lock=false -no-color "${variables[@]}" > "$results/plan.log" 2>&1; then
+    grep -A 5 'Error:' "$results/plan.log"
+    die "terraform plan failed in a systemd service, see $results/plan.log"
+  fi
+}
+
+download() {
+  local url=$1 file=$cache/$2 sum=$3
+
+  mkdir -p "$cache"
+  if ! sha256sum --check --status <<< "$sum  $file" 2> /dev/null; then
+    curl -fsSL --retry 3 -o "$file.new" "$url" && sha256sum --check --status <<< "$sum  $file.new" && mv "$file.new" "$file"
+  fi
+}
+
+save_image() {
+  docker save "$1" | gzip -1 > "$bundle/images/$2.tar.gz"
+}
+
+build() {
+  local source=$results/source container docker_build=(docker build --platform linux/amd64)
+
+  bundle=$results/bundle
+  mkdir -p "$source" "$bundle/bin" "$bundle/images"
+  git -C "$repo" archive HEAD | tar -x -C "$source" || return 1
+
+  "${docker_build[@]}" -t kubenpu-hwtest-binaries:hwtest -f "$source/hack/hwtest/Dockerfile" --target binaries "$source" &&
+    container=$(docker create --platform linux/amd64 kubenpu-hwtest-binaries:hwtest none) &&
+    docker cp "$container:/out/." "$bundle/bin" && docker rm "$container" > /dev/null || return 1
+
+  "${docker_build[@]}" -t kubenpu-hwtest-agent:hwtest "$source" && save_image kubenpu-hwtest-agent:hwtest agent || return 1
+  if [[ $machine != amd ]]; then
+    "${docker_build[@]}" -t "kubenpu-hwtest-worker:$machine" -f "$source/hack/hwtest/Dockerfile" --target "$machine" "$source" &&
+      save_image "kubenpu-hwtest-worker:$machine" worker || return 1
+  fi
+
+  download "$k3s_url" k3s "$k3s_sum" && download "$helm_url" helm.tar.gz "$helm_sum" &&
+    cp "$cache/k3s" "$bundle/bin/k3s" &&
+    tar -xzf "$cache/helm.tar.gz" -C "$bundle/bin" --strip-components=1 linux-amd64/helm &&
+    chmod 755 "$bundle"/bin/* &&
+    cp -R "$source/hack/hwtest" "$bundle/hwtest" && cp -R "$source/deploy/helm" "$bundle/chart" &&
+    tar -cf "$results/bundle.tar" -C "$bundle" . || return 1
+  rm -rf "$source" "$bundle"
+}
+
+quoted() {
+  local text=${1//\\/\\\\}
+
+  text=${text//\"/\\\"}
+  text=${text//%/%%}
+  printf '"%s"' "$text"
+}
+
+command_line() {
+  local argument
+
+  for argument in "$@"; do
+    printf ' %s' "$(quoted "${argument//\$/\$\$}")"
+  done
+}
+
+timer_time() {
+  local text
+
+  text=$(TZ=UTC systemctl --user show -P NextElapseUSecRealtime "$unit.timer" 2> /dev/null)
+  [[ -n $text ]] && date -d "$text" +%s
+}
+
+timer_works() {
+  local time
+
+  systemctl --user is-active --quiet "$unit.timer" &&
+    [[ $(systemctl --user show -P LoadState "$unit.service") == loaded ]] &&
+    time=$(timer_time) && ((time > $(date +%s)))
+}
+
+start_timer() {
+  local time variable
+
+  if [[ $exists == yes ]] && timer_works; then
+    deadline=$(timer_time)
+    timer=yes
+    echo "The timer of the last run is still active, it destroys the machine at $(date -d "@$deadline" '+%H:%M')."
+    return
+  fi
+
+  remove_timer
+  deadline=$(($(date +%s) + minutes * 60))
+  mkdir -p "$units"
+  {
+    printf '[Unit]\nDescription=Destroy the kubenpu test machine %s\nStartLimitIntervalSec=0\n\n[Service]\nType=oneshot\n' "$machine"
+    for variable in "${service_environment[@]}"; do
+      printf 'Environment=%s\n' "$(quoted "$variable")"
+    done
+    printf 'ExecStart=%s\n' "$(command_line "$terraform" -chdir="$project_directory" destroy -auto-approve -input=false -no-color -lock-timeout=10m "${variables[@]}" | cut -c2-)"
+    printf 'Restart=on-failure\nRestartSec=60\nTimeoutStartSec=30min\n'
+  } > "$units/$unit.service"
+  {
+    printf '[Unit]\nDescription=Destroy the kubenpu test machine %s\n\n' "$machine"
+    printf '[Timer]\nOnCalendar=%s UTC\nAccuracySec=1s\nPersistent=true\n\n' "$(date -u -d "@$deadline" '+%Y-%m-%d %H:%M:%S')"
+    printf '[Install]\nWantedBy=timers.target\n'
+  } > "$units/$unit.timer"
+
+  systemctl --user daemon-reload && systemctl --user enable --now "$unit.timer" 2> /dev/null
+  time=$(timer_time) || time=0
+  if ! timer_works || ((time != deadline)); then
+    remove_timer
+    die 'the timer is not active, terraform apply is not started'
+  fi
+
+  timer=yes
+  echo "The timer is active, it destroys the machine at $(date -d "@$deadline" '+%H:%M')."
+}
+
+remove_timer() {
+  systemctl --user disable --now "$unit.timer" 2> /dev/null
+  systemctl --user stop "$unit.service" 2> /dev/null
+  systemctl --user reset-failed "$unit.service" 2> /dev/null
+  rm -f "$units/$unit.timer" "$units/$unit.service"
+  systemctl --user daemon-reload
+  timer=no
+}
+
+on_machine() {
+  local command=$1
+
+  [[ $target == root@* ]] || command="sudo -n bash -c $(printf '%q' "$command")"
+  ssh "${ssh_options[@]}" "$target" "$command"
+}
+
+keep_trying() {
+  local end=$((SECONDS + $1 * 60))
+  shift
+
+  until "$@"; do
+    ((SECONDS < end && interrupts == 0)) || return 1
+    sleep 5
+  done
+}
+
+find_target() {
+  local address user
+
+  if [[ $machine != tpu ]]; then
+    target=$(tf output -raw ssh 2> /dev/null)
+    target=${target#ssh }
+    [[ $target == *@* ]]
+    return
+  fi
+
+  user=$(gcloud compute tpus tpu-vm ssh kubenpu-tpu --project "$project" --zone "$zone" --ssh-key-file "$key" \
+    --strict-host-key-checking=no --quiet --command='id -un' 2>> "$results/ssh.log" < /dev/null | tail -n 1)
+  address=$(gcloud compute tpus tpu-vm describe kubenpu-tpu --project "$project" --zone "$zone" \
+    --format='value(networkEndpoints[0].accessConfig.externalIp)' 2>> "$results/ssh.log")
+  target=$user@$address
+  [[ -n $user && -n $address ]]
+}
+
+connect() {
+  ssh_options=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5
+    -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none -o StrictHostKeyChecking=accept-new
+    -o "UserKnownHostsFile=$results/known_hosts" -o LogLevel=ERROR)
+
+  keep_trying 10 find_target && keep_trying 10 on_machine true 2>> "$results/ssh.log" < /dev/null
+}
+
+keep_tunnel() {
+  trap '' INT
+  trap 'kill "$connection" 2> /dev/null; exit' TERM
+
+  while true; do
+    ssh "${ssh_options[@]}" -N -o ExitOnForwardFailure=yes -L "$listen:$port:127.0.0.1:30080" "$target" &
+    connection=$!
+    wait "$connection"
+    sleep 3
+  done
+}
+
+send_part() {
+  local size sent sum=$1
+
+  size=$(stat -c %s "$results/bundle.tar")
+  sent=$(on_machine "mkdir -p $remote && cd $remote && touch bundle-$sum && stat -c %s bundle-$sum" < /dev/null) || return 1
+  if ((sent < size)); then
+    tail -c "+$((sent + 1))" "$results/bundle.tar" | on_machine "cat >> $remote/bundle-$sum" || return 1
+  fi
+  on_machine "cd $remote && sha256sum --check --status <<< '$sum  bundle-$sum' || { rm bundle-$sum; exit 1; }" < /dev/null
+}
+
+unpack() {
+  on_machine "cd $remote && tar --no-same-owner -xf bundle-$1 && cat > settings" < "$results/settings" &&
+    on_machine "rm -f $remote/bundle-*" < /dev/null
+}
+
+send() {
+  local sum
+
+  sum=$(sha256sum "$results/bundle.tar" | cut -d' ' -f1)
+  cat > "$results/settings" << SETTINGS
+HWTEST_RUN=$run
+HWTEST_COMMIT=$commit
+HWTEST_DEADLINE=$((deadline - 600))
+SETTINGS
+  keep_trying 20 send_part "$sum" 2>> "$results/ssh.log" && keep_trying 5 unpack "$sum" 2>> "$results/ssh.log"
+}
+
+start_test() {
+  on_machine "$remote/hwtest/$machine.sh start" < /dev/null
+}
+
+test_runs() {
+  [[ $(on_machine "systemctl is-active $service" 2>> "$results/ssh.log" < /dev/null) == active ]]
+}
+
+fetch() {
+  local code have
+
+  have=$(stat -c %s "$report" 2> /dev/null || echo 0)
+  on_machine "cd $remote/out && cat status && { systemctl is-active $service || true; } &&
+    { stat -c %s report-$run.txt 2> /dev/null || echo 0; } && { tail -c +$((have + 1)) report-$run.txt 2> /dev/null || true; }" \
+    > "$results/answer" 2>> "$results/ssh.log" < /dev/null
+  code=$?
+  { read -r status; read -r activity; read -r size; } < "$results/answer"
+  tail -n +4 "$results/answer" | tee -a "$report"
+  have=$(stat -c %s "$report" 2> /dev/null || echo 0)
+  [[ $have == "$size" ]] && complete=yes || complete=no
+  return "$code"
+}
+
+follow() {
+  local answered=$SECONDS told=$SECONDS restarts=0 rebooted=0
+
+  while ((interrupts == 0)); do
+    if fetch; then
+      answered=$SECONDS
+      told=$SECONDS
+      case $status in
+        finished)
+          [[ $complete == no ]] || return 0
+          ;;
+        reboot)
+          if [[ $complete == yes ]] && ((rebooted == 0)) && on_machine "touch $remote/state/saved" 2>> "$results/ssh.log" < /dev/null; then
+            echo "The report is saved in $report, the machine restarts now."
+            rebooted=$SECONDS
+          elif ((rebooted > 0 && SECONDS - rebooted > 900)); then
+            problem='the test did not continue after the reboot'
+            return 1
+          fi
+          ;;
+        running)
+          rebooted=0
+          if [[ $activity != active && $activity != activating && $complete == yes ]]; then
+            if ((restarts == 2)); then
+              problem='the test stops again and again'
+              return 1
+            fi
+            restarts=$((restarts + 1))
+            echo 'The test stopped, it is started again.'
+            start_test 2>> "$results/ssh.log"
+          fi
+          ;;
+      esac
+    elif ((SECONDS - answered > patience * 60)); then
+      problem="the machine does not answer since $(((SECONDS - answered) / 60)) minutes"
+      return 1
+    elif ((SECONDS - told > 60)); then
+      told=$SECONDS
+      echo "No connection since $(((SECONDS - answered) / 60)) minutes, trying again."
+    fi
+    sleep 10
+  done
+
+  problem='stopped with Ctrl+C'
+  return 1
+}
+
+fetch_files() {
+  mkdir -p "$results/machine"
+  on_machine "tar -C $remote/out -cf - ." 2>> "$results/ssh.log" < /dev/null | tar -x -C "$results/machine" 2>> "$results/ssh.log"
+}
+
+end_of_timer() {
+  date -d "@$deadline" '+%H:%M'
+}
+
+interrupt() {
+  interrupts=$((interrupts + 1))
+  [[ $timer == yes ]] && ((interrupts == 1)) || exit 130
+  printf '\nCtrl+C: the report is copied now. Press Ctrl+C again to leave at once.\n'
+}
+
+leave() {
+  local code=$?
+
+  [[ -z $tunnel ]] || kill "$tunnel" 2> /dev/null
+  [[ -z ${results:-} ]] || rm -rf "$results/source" "$results/bundle" "$results/bundle.tar" "$results/answer"
+  if [[ $timer == yes ]]; then
+    printf '\nATTENTION: the machine can still exist and cost money.\n'
+    if timer_works; then
+      printf 'The timer %s is active, it destroys the machine at %s.\n' "$unit.timer" "$(end_of_timer)"
+    else
+      printf 'The timer %s is not waiting any more, see: journalctl --user -u %s\n' "$unit.timer" "$unit"
+    fi
+    printf 'To destroy it now:\n %s\n' "$(command_line terraform -chdir="$project_directory" destroy "${variables[@]}")"
+  fi
+  exit "$code"
+}
+
+nothing_left() {
+  local attempt
+
+  for ((attempt = 1; attempt <= $1; attempt++)); do
+    ((attempt == 1)) || sleep 10
+    if found=$(leftovers); then
+      [[ -n $found ]] || return 0
+    else
+      found='the list of machines cannot be read'
+    fi
+  done
+
+  return 1
+}
+
+destroy() {
+  local found answer=
+
+  trap 'exit 130' INT
+  if nothing_left 1; then
+    remove_timer
+    say 'The machine does not exist, nothing is left, the timer is stopped'
+    return 0
+  fi
+
+  printf '\nRun terraform destroy now? Only "yes" is accepted: '
+  read -r answer
+  if [[ $answer != yes ]]; then
+    echo 'The machine keeps running. Start run.sh again to continue with it.'
+    return 1
+  fi
+
+  say 'terraform destroy'
+  if ! tf destroy -auto-approve -input=false -lock-timeout=10m "${variables[@]}"; then
+    say 'PROBLEM: terraform destroy failed, the timer stays active'
+    return 1
+  fi
+  if ! nothing_left 12; then
+    say "PROBLEM: not everything is destroyed, the timer stays active: $(paste -sd, <<< "$found")"
+    return 1
+  fi
+
+  remove_timer
+  say 'Everything is destroyed, nothing is left, the timer is stopped'
+}
+
+finish() {
+  local code=0
+
+  if [[ $connected == yes ]]; then
+    fetch
+    fetch_files
+  fi
+
+  if [[ -n $problem ]]; then
+    say "PROBLEM: $problem"
+    code=1
+  fi
+  if [[ -s $report ]]; then
+    say "Report: $report"
+    grep -c '^PASS' "$report" | sed 's/^/PASS  /'
+    grep '^FAIL' "$report" | sort -u
+    ! grep -q '^FAIL' "$report" || code=1
+  fi
+
+  destroy || code=1
+  exit "$code"
+}
+
+test_machine() {
+  say 'Connecting to the machine'
+  if ! connect; then
+    problem="the machine cannot be reached with SSH, see $results/ssh.log"
+    return
+  fi
+  connected=yes
+  keep_tunnel 8>&- 2>> "$results/ssh.log" &
+  tunnel=$!
+  echo "Metrics: http://$listen:$port/metrics"
+
+  if test_runs; then
+    say 'The test is running already, following it'
+    run=$(on_machine "sed -n s/^HWTEST_RUN=//p $remote/settings" < /dev/null)
+    report=$results/report-$run.txt
+  else
+    [[ -e $results/bundle.tar ]] || build_or_stop
+    say 'Copying the files to the machine'
+    if ! send || ! keep_trying 5 start_test 2>> "$results/ssh.log"; then
+      problem="the test cannot be started, see $results/ssh.log"
+      return
+    fi
+    say 'The test is running'
+  fi
+  follow
+}
+
+build_or_stop() {
+  say 'Building'
+  build > "$results/build.log" 2>&1 && return
+  tail -n 15 "$results/build.log"
+  die "the build failed, see $results/build.log"
+}
+
+main() {
+  if [[ -z $directory ]]; then
+    usage >&2
+    exit 1
+  fi
+  umask 077
+  read_options "${@:2}"
+  export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+  trap leave EXIT
+  trap interrupt INT
+  trap 'exit 143' TERM HUP
+
+  exec 8> "${XDG_RUNTIME_DIR:-/tmp}/$unit.lock"
+  flock -n 8 || die "run.sh $machine is running already"
+
+  say 'Checking this computer'
+  check_laptop
+  terraform=$(command -v terraform)
+  commit=$(git -C "$repo" rev-parse --short=12 HEAD)
+  run=$(date +%Y%m%d-%H%M%S)
+  results=$output/$machine-$run
+  report=$results/report-$run.txt
+  mkdir -p "$results"
+
+  say 'Checking Terraform and the cloud'
+  cloud_values
+  ! tf state list 2> /dev/null | grep -v '^data[.]' > /dev/null || exists=yes
+  if [[ $exists == no ]]; then
+    check_cloud
+    build_or_stop
+  else
+    echo 'The machine exists already, the test continues with it.'
+  fi
+
+  say 'Starting the timer'
+  start_timer
+
+  if [[ $exists == no ]]; then
+    say 'terraform apply'
+    if ! tf apply "${variables[@]}"; then
+      problem='terraform apply failed'
+      finish
+    fi
+  fi
+
+  test_machine
+  finish
+}
+
+main "$@"

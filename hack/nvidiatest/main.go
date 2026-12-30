@@ -30,6 +30,8 @@ type config struct {
 	agent     string
 	memoryMiB uint64
 	hold      time.Duration
+	cost      string
+	rounds    int
 }
 
 func (c config) validate() error {
@@ -47,6 +49,22 @@ func (c config) validate() error {
 
 	if c.agent != "" && c.modules == "" {
 		return errors.New("agent needs the directory of the stub modules, set -modules")
+	}
+
+	if c.cost == "" {
+		return nil
+	}
+
+	if c.agent != "" {
+		return errors.New("cost cannot be measured together with the agent check")
+	}
+
+	if c.rounds < 1 || c.rounds > maxRounds {
+		return fmt.Errorf("rounds must be between 1 and %d, got %d", maxRounds, c.rounds)
+	}
+
+	if _, err := parseMethods(c.cost, c.driver); err != nil {
+		return err
 	}
 
 	return nil
@@ -90,6 +108,8 @@ func main() {
 	flag.StringVar(&cfg.agent, "agent", "", "path of the agent binary, start it and check its metrics")
 	flag.Uint64Var(&cfg.memoryMiB, "memory", 4, "MiB of GPU memory to allocate")
 	flag.DurationVar(&cfg.hold, "hold", 10*time.Second, "how long to keep the memory allocated")
+	flag.StringVar(&cfg.cost, "cost", "", "measure one allocation ioctl with these hooks: none,kprobe,fentry,tracepoint")
+	flag.IntVar(&cfg.rounds, "rounds", 20, "rounds of 1000 calls for each hook")
 	flag.Parse()
 
 	if err := cfg.validate(); err != nil {
@@ -101,7 +121,10 @@ func main() {
 	defer stop()
 
 	work := run
-	if cfg.agent != "" {
+	switch {
+	case cfg.cost != "":
+		work = measureCost
+	case cfg.agent != "":
 		work = checkAgent
 	}
 	if err := work(ctx, cfg); err != nil {
