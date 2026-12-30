@@ -11,6 +11,8 @@
 #define KindAlloc 2
 #define KindWait 3
 
+#define MAX_ENTRIES_DEVICES 1024
+
 struct device_key {
   __u32  major;
   __u32  minor;

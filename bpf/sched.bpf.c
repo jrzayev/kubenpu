@@ -4,7 +4,6 @@
 #include <bpf/bpf_tracing.h>
 
 #define MAX_NODES			64
-#define MAX_ENTRIES_SCHED_DEVICES	32
 #define MAX_ENTRIES_SCHED_IOCTLS	640
 #define MAX_ENTRIES_HINTS		4096
 #define SLICE_NS			SCX_SLICE_DFL
@@ -65,7 +64,7 @@ const enum sched_stat *unused_sched_stat __attribute__((unused));
 
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, MAX_ENTRIES_SCHED_DEVICES);
+  __uint(max_entries, MAX_ENTRIES_DEVICES);
   __type(key, struct device_key);
   __type(value, struct sched_device);
 } sched_devices SEC(".maps");

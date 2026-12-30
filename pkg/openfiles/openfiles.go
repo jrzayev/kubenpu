@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 
 	"github.com/cilium/ebpf/link"
 	"github.com/jrzayev/kubenpu/pkg/bpfutil"
+	"golang.org/x/sys/unix"
 )
 
 type Device struct {
@@ -38,9 +40,14 @@ func Snapshot(devices []Device, debug bool) (holders []Holder, err error) {
 		err = errors.Join(err, objs.Close())
 	}()
 
-	for _, device := range devices {
+	for i, device := range devices {
 		key := bpfDeviceKey{Major: device.Major, Minor: device.Minor}
-		if err = objs.OpenDevices.Put(&key, uint8(1)); err != nil {
+		err = objs.OpenDevices.Put(&key, uint8(1))
+		if errors.Is(err, unix.E2BIG) {
+			log.Printf("open files of %d device nodes are not read, the limit is %d", len(devices)-i, i)
+			break
+		}
+		if err != nil {
 			return nil, fmt.Errorf("failed to add device %d:%d: %w", device.Major, device.Minor, err)
 		}
 	}

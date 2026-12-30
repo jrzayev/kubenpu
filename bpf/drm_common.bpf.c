@@ -7,7 +7,6 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
-#define MAX_ENTRIES_DEVICES	32 // Avg 8 or 16 devices in single node so 32 will be enough
 #define MAX_ENTRIES_IOCTLS	640 // Avg 10 or 15 vendors so 640 (20 * 32) will be enough
 #define MAX_ENTRIES_EVENTS	(512 * 1024)
 #define IOC_SIZESHIFT		16

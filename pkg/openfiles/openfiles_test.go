@@ -3,6 +3,7 @@ package openfiles
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
 	"slices"
 	"testing"
 	"unsafe"
@@ -55,5 +56,34 @@ func TestDecode(t *testing.T) {
 
 	if got, err := decode(bytes.NewReader(nil)); err != nil || len(got) != 0 {
 		t.Errorf("decode() of empty data = %+v, %v, want empty, nil", got, err)
+	}
+}
+
+func TestSnapshotOverLimit(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to load eBPF programs")
+	}
+
+	spec, err := loadBpf()
+	if err != nil {
+		t.Fatalf("loadBpf() error = %v", err)
+	}
+	file, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer file.Close()
+
+	devices := []Device{{Major: 1, Minor: 3}}
+	for minor := range spec.Maps[bpfMapOpenDevices].MaxEntries {
+		devices = append(devices, Device{Major: 226, Minor: minor})
+	}
+
+	holders, err := Snapshot(devices, false)
+	if err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if !slices.ContainsFunc(holders, func(h Holder) bool { return int(h.TGID) == os.Getpid() }) {
+		t.Errorf("Snapshot() = %+v, want the open file of process %d", holders, os.Getpid())
 	}
 }

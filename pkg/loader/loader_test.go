@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"unsafe"
@@ -109,5 +110,35 @@ func TestLoadAndAttach(t *testing.T) {
 
 	if _, err := l.SkippedEvents(); err != nil {
 		t.Errorf("SkippedEvents() error = %v", err)
+	}
+}
+
+func TestDeviceLimit(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to load eBPF programs")
+	}
+
+	l, err := NewLoader(false)
+	if err != nil {
+		t.Fatalf("NewLoader() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if cerr := l.Close(); cerr != nil {
+			t.Errorf("Close() error = %v", cerr)
+		}
+	})
+
+	limit := l.bpfObjects.Devices.MaxEntries()
+	for minor := range limit {
+		if err = l.AddDevice(226, minor, 1); err != nil {
+			t.Fatalf("AddDevice(%d) error = %v", minor, err)
+		}
+	}
+
+	if err = l.AddDevice(226, limit, 1); !errors.Is(err, ErrDeviceLimit) {
+		t.Errorf("AddDevice() over the limit error = %v, want %v", err, ErrDeviceLimit)
+	}
+	if err = l.AddDevice(226, 0, 2); err != nil {
+		t.Errorf("AddDevice() of a known device error = %v, want nil", err)
 	}
 }

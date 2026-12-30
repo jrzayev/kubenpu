@@ -20,6 +20,7 @@ const (
 	fenceGroup              = "dma_fence"
 	fenceInitTracepoint     = "dma_fence_init"
 	fenceSignaledTracepoint = "dma_fence_signaled"
+	fenceDestroyTracepoint  = "dma_fence_destroy"
 )
 
 type Event struct {
@@ -82,13 +83,18 @@ func newIvpuFence(minor uint32, debug bool) (*Tracer, error) {
 		return nil, fmt.Errorf("failed to set npu_minor: %w", err)
 	}
 
+	return traceFences(spec, debug)
+}
+
+func traceFences(spec *ebpf.CollectionSpec, debug bool) (*Tracer, error) {
 	objs := &ivpuFenceObjects{}
-	if err = spec.LoadAndAssign(objs, bpfutil.LoadOptions(debug)); err != nil {
+	if err := spec.LoadAndAssign(objs, bpfutil.LoadOptions(debug)); err != nil {
 		return nil, fmt.Errorf("failed to load ivpu fence tracer: %w", err)
 	}
 
 	return newTracer(objs, objs.JobEvents, objs.JobsDropped, []hook{
 		{group: fenceGroup, tracepoint: fenceSignaledTracepoint, program: objs.KubenpuIvpuFenceSignaled},
+		{group: fenceGroup, tracepoint: fenceDestroyTracepoint, program: objs.KubenpuIvpuFenceDestroy},
 		{group: fenceGroup, tracepoint: fenceInitTracepoint, program: objs.KubenpuIvpuFenceInit},
 	})
 }

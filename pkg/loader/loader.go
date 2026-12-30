@@ -16,7 +16,10 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 	"github.com/jrzayev/kubenpu/pkg/hw"
+	"golang.org/x/sys/unix"
 )
+
+var ErrDeviceLimit = errors.New("too many device nodes")
 
 type Loader struct {
 	bpfObjects bpfObjects
@@ -103,6 +106,9 @@ func (l *Loader) AddDevice(major, minor, vendorID uint32) error {
 	}
 
 	err := l.bpfObjects.Devices.Put(&key, &vendorID)
+	if errors.Is(err, unix.E2BIG) {
+		return fmt.Errorf("%w, the limit is %d", ErrDeviceLimit, l.bpfObjects.Devices.MaxEntries())
+	}
 	if err != nil {
 		return fmt.Errorf("failed to add device: %w", err)
 	}

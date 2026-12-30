@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/jrzayev/kubenpu/pkg/modhook"
@@ -387,6 +388,54 @@ func TestSeed(t *testing.T) {
 	}
 	if settings := readSettings(t, tracer); settings.KnownSinceNs != 0 {
 		t.Errorf("known since = %d, want 0", settings.KnownSinceNs)
+	}
+}
+
+func TestSeedReadsAgain(t *testing.T) {
+	const stays, closed = uint64(1), uint64(2)
+	holders := []openfiles.Holder{
+		{File: stays, CgroupID: testCgroup, TGID: 1},
+		{File: closed, CgroupID: testCgroup, TGID: 2},
+	}
+
+	reads := 0
+	tracer := newTestTracer(t, func() ([]openfiles.Holder, error) {
+		reads++
+		switch reads {
+		case 1:
+			return holders, nil
+		case 2, 3:
+			return nil, errors.New("iterator failed")
+		}
+		return holders[:1], nil
+	})
+
+	if err := tracer.seed(); err == nil {
+		t.Error("seed() error = nil, want the error of the second read")
+	}
+
+	checked := map[uint64]bpfNvidiaFile{stays: {CgroupId: testCgroup, Tgid: 1, Old: 1}}
+	unchecked := maps.Clone(checked)
+	unchecked[closed] = bpfNvidiaFile{CgroupId: testCgroup, Tgid: 2, Old: 1}
+
+	for _, tt := range []struct {
+		name  string
+		fails bool
+		files map[uint64]bpfNvidiaFile
+	}{
+		{"read fails again", true, unchecked},
+		{"read works", false, checked},
+		{"nothing left to check", false, checked},
+	} {
+		if err := tracer.Update(time.Now()); (err != nil) != tt.fails {
+			t.Errorf("%s: Update() error = %v, want an error %v", tt.name, err, tt.fails)
+		}
+		if got := readState(t, tracer).files; !maps.Equal(got, tt.files) {
+			t.Errorf("%s: files = %+v, want %+v", tt.name, got, tt.files)
+		}
+	}
+	if reads != 4 {
+		t.Errorf("open devices were read %d times, want 4", reads)
 	}
 }
 

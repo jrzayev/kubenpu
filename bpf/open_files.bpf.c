@@ -2,7 +2,6 @@
 #include "common.h"
 #include <bpf/bpf_helpers.h>
 
-#define MAX_ENTRIES_OPEN_DEVICES	256
 #define S_IFMT	0170000
 #define S_IFCHR	0020000
 
@@ -12,7 +11,7 @@ const struct open_file *unused_open_file __attribute__((unused));
 
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, MAX_ENTRIES_OPEN_DEVICES);
+  __uint(max_entries, MAX_ENTRIES_DEVICES);
   __type(key, struct device_key);
   __type(value, __u8);
 } open_devices SEC(".maps");

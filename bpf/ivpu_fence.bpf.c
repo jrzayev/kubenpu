@@ -43,3 +43,11 @@ int kubenpu_ivpu_fence_signaled(struct dma_fence_args *args) {
   job_finished(fence_key(args), ACCEL_MAJOR);
   return 0;
 }
+
+SEC("tracepoint/dma_fence/dma_fence_destroy")
+int kubenpu_ivpu_fence_destroy(struct dma_fence_args *args) {
+  __u64 key = fence_key(args);
+
+  bpf_map_delete_elem(&jobs, &key);
+  return 0;
+}

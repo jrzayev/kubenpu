@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/jrzayev/kubenpu/pkg/jobtrace"
@@ -19,6 +20,8 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/lsm"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 )
+
+const readRetryDelay = 100 * time.Millisecond
 
 func (a *agent) run() error {
 	var ready atomic.Bool
@@ -127,7 +130,7 @@ func (a *agent) processEvents(stopped <-chan struct{}) {
 		}
 	})
 
-	a.startReaders(&readers, readErrors, enqueue)
+	a.startReaders(stopped, &readers, readErrors, enqueue)
 
 	holders, err := snapshotOpenDevices(a.allNodes(), a.debug)
 	if err != nil {
@@ -140,7 +143,7 @@ func (a *agent) processEvents(stopped <-chan struct{}) {
 	fmt.Println("Starting agent")
 
 	if a.loader != nil {
-		readEvents(a.loader.ReadEvent, readErrors, func(event loader.Event) {
+		readEvents(stopped, a.loader.ReadEvent, readErrors, func(event loader.Event) {
 			enqueue(queueItem{ioctl: event})
 		})
 	}
@@ -168,10 +171,11 @@ func (a *agent) newPipeline() *pipeline {
 	return p
 }
 
-func (a *agent) startReaders(readers *sync.WaitGroup, readErrors *rateLimitedLogger, enqueue func(item queueItem)) {
+func (a *agent) startReaders(stopped <-chan struct{}, readers *sync.WaitGroup, readErrors *rateLimitedLogger,
+	enqueue func(item queueItem)) {
 	for _, tracer := range a.jobs {
 		readers.Go(func() {
-			readEvents(tracer.ReadEvent, readErrors, func(event jobtrace.Event) {
+			readEvents(stopped, tracer.ReadEvent, readErrors, func(event jobtrace.Event) {
 				enqueue(queueItem{job: event, isJob: true})
 			})
 		})
@@ -179,7 +183,7 @@ func (a *agent) startReaders(readers *sync.WaitGroup, readErrors *rateLimitedLog
 
 	if a.access != nil {
 		readers.Go(func() {
-			readEvents(a.access.tracer.ReadEvent, readErrors, func(event lsm.Event) {
+			readEvents(stopped, a.access.tracer.ReadEvent, readErrors, func(event lsm.Event) {
 				enqueue(queueItem{access: event, isAccess: true})
 			})
 		})
@@ -187,7 +191,7 @@ func (a *agent) startReaders(readers *sync.WaitGroup, readErrors *rateLimitedLog
 
 	if a.nvidia != nil {
 		readers.Go(func() {
-			readEvents(a.nvidia.tracer.ReadEvent, readErrors, func(event loader.Event) {
+			readEvents(stopped, a.nvidia.tracer.ReadEvent, readErrors, func(event loader.Event) {
 				enqueue(queueItem{ioctl: event})
 			})
 		})
@@ -197,7 +201,7 @@ func (a *agent) startReaders(readers *sync.WaitGroup, readErrors *rateLimitedLog
 		readers.Go(func() {
 			for read := range a.amd.sources {
 				readers.Go(func() {
-					readEvents(read, readErrors, func(event loader.Event) {
+					readEvents(stopped, read, readErrors, func(event loader.Event) {
 						enqueue(queueItem{ioctl: event})
 					})
 				})
@@ -206,7 +210,8 @@ func (a *agent) startReaders(readers *sync.WaitGroup, readErrors *rateLimitedLog
 	}
 }
 
-func readEvents[E any](read func() (E, error), readErrors *rateLimitedLogger, handle func(event E)) {
+func readEvents[E any](stopped <-chan struct{}, read func() (E, error), readErrors *rateLimitedLogger,
+	handle func(event E)) {
 	for {
 		event, err := read()
 		if errors.Is(err, ringbuf.ErrClosed) {
@@ -214,6 +219,12 @@ func readEvents[E any](read func() (E, error), readErrors *rateLimitedLogger, ha
 		}
 		if err != nil {
 			readErrors.Print(err)
+
+			select {
+			case <-stopped:
+				return
+			case <-time.After(readRetryDelay):
+			}
 			continue
 		}
 

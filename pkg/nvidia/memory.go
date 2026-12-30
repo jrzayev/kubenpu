@@ -7,7 +7,6 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/jrzayev/kubenpu/pkg/modhook"
-	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
 )
 
@@ -299,7 +298,7 @@ func (t *Tracer) seed() error {
 		return t.setKnownSince()
 	}
 
-	added := make(map[uint64]bpfNvidiaFile)
+	t.unchecked = make(map[uint64]bpfNvidiaFile)
 	for _, holder := range holders {
 		file := bpfNvidiaFile{CgroupId: holder.CgroupID, Tgid: holder.TGID, Old: 1}
 
@@ -310,28 +309,31 @@ func (t *Tracer) seed() error {
 		if err != nil {
 			return errors.Join(fmt.Errorf("failed to add open nvidia device: %w", err), t.setKnownSince())
 		}
-		added[holder.File] = file
+		t.unchecked[holder.File] = file
 	}
-	if len(added) == 0 {
+
+	return t.deleteClosed()
+}
+
+func (t *Tracer) deleteClosed() error {
+	if len(t.unchecked) == 0 {
 		return nil
 	}
 
-	if holders, err = t.snapshot(); err != nil {
+	holders, err := t.snapshot()
+	if err != nil {
 		return fmt.Errorf("failed to read open nvidia devices again: %w", err)
 	}
 
-	return t.deleteClosed(added, holders)
-}
-
-func (t *Tracer) deleteClosed(added map[uint64]bpfNvidiaFile, holders []openfiles.Holder) error {
 	for _, holder := range holders {
-		delete(added, holder.File)
+		delete(t.unchecked, holder.File)
 	}
 
 	var errs []error
-	for key, file := range added {
+	for key, file := range t.unchecked {
 		errs = append(errs, deleteEntry(t.objs.NvidiaFiles, key, file))
 	}
+	t.unchecked = nil
 
 	return errors.Join(errs...)
 }

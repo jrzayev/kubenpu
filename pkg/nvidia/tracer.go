@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
@@ -30,6 +31,7 @@ type Tracer struct {
 	*modhook.Tracer
 	objs      sharedObjects
 	snapshot  func() ([]openfiles.Holder, error)
+	unchecked map[uint64]bpfNvidiaFile
 	closeOnce sync.Once
 }
 
@@ -78,6 +80,10 @@ func (t *Tracer) sharedMaps() map[string]*ebpf.Map {
 	}
 }
 
+func (t *Tracer) Update(now time.Time) error {
+	return errors.Join(t.deleteClosed(), t.Tracer.Update(now))
+}
+
 func (t *Tracer) attached(module string, handlers []modhook.Handler) error {
 	if tracksRelease(handlers) {
 		return t.seed()
@@ -97,6 +103,7 @@ func (t *Tracer) detached(handlers []modhook.Handler) error {
 		return nil
 	}
 
+	t.unchecked = nil
 	return t.clearMemory()
 }
 

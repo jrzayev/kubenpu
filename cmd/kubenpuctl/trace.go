@@ -55,6 +55,11 @@ type traceDevice struct {
 	drm     bool
 }
 
+type deviceTracer interface {
+	AddDevice(major, minor, vendorID uint32) error
+	AddVendorIoctls(vendorID uint32, vendor hw.Vendor) error
+}
+
 type traceKey struct {
 	tgid   uint32
 	device string
@@ -316,7 +321,7 @@ func drmTraceDevices(devices []discovery.Device, all bool) []discovery.Device {
 	})
 }
 
-func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discovery.Device) error {
+func registerTraceDevices(l deviceTracer, a *traceAggregator, devices []discovery.Device) error {
 	vendorsLoaded := make(map[string]bool)
 
 	for _, d := range devices {
@@ -330,7 +335,12 @@ func registerTraceDevices(l *loader.Loader, a *traceAggregator, devices []discov
 		}
 
 		for _, n := range d.Nodes {
-			if err := l.AddDevice(n.Major, n.Minor, vendorID); err != nil {
+			err := l.AddDevice(n.Major, n.Minor, vendorID)
+			if errors.Is(err, loader.ErrDeviceLimit) {
+				log.Printf("%s is not traced: %v", n.Path, err)
+				continue
+			}
+			if err != nil {
 				return err
 			}
 			a.addNode(n.Major, n.Minor, d.PciAddress, vendorName)

@@ -20,7 +20,7 @@ struct job_start {
 };
 
 struct {
-  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(type, BPF_MAP_TYPE_HASH);
   __uint(max_entries, MAX_ENTRIES_JOBS);
   __type(key, __u64);
   __type(value, struct job_start);

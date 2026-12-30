@@ -359,3 +359,37 @@ func TestPrintLost(t *testing.T) {
 		t.Errorf("printLost() = %q, want %q", buf.String(), want)
 	}
 }
+
+type fakeTracer struct {
+	limit  int
+	minors []uint32
+}
+
+func (f *fakeTracer) AddDevice(_, minor, _ uint32) error {
+	if len(f.minors) == f.limit {
+		return fmt.Errorf("%w, the limit is %d", loader.ErrDeviceLimit, f.limit)
+	}
+
+	f.minors = append(f.minors, minor)
+	return nil
+}
+
+func (f *fakeTracer) AddVendorIoctls(uint32, hw.Vendor) error {
+	return nil
+}
+
+func TestRegisterTraceDevicesOverLimit(t *testing.T) {
+	devices := []discovery.Device{
+		{DriverName: "amdgpu", PciAddress: "0000:65:00.0", Nodes: []discovery.Node{{Major: 226, Minor: 1}, {Major: 226, Minor: 128}}},
+		{DriverName: "amdgpu", PciAddress: "0000:66:00.0", Nodes: []discovery.Node{{Major: 226, Minor: 2}, {Major: 226, Minor: 129}}},
+	}
+	tracer := &fakeTracer{limit: 3}
+	a := newTraceAggregator(func(uint32) string { return "" })
+
+	if err := registerTraceDevices(tracer, a, devices); err != nil {
+		t.Fatalf("registerTraceDevices() error = %v", err)
+	}
+	if want := []uint32{1, 128, 2}; !slices.Equal(tracer.minors, want) || len(a.nodes) != len(want) {
+		t.Errorf("traced %v, named %d nodes, want %v", tracer.minors, len(a.nodes), want)
+	}
+}

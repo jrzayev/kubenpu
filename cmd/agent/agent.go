@@ -35,6 +35,11 @@ type deviceMeta struct {
 	vendor     string
 }
 
+type deviceTracer interface {
+	AddDevice(major, minor, vendorID uint32) error
+	AddVendorIoctls(vendorID uint32, vendor hw.Vendor) error
+}
+
 type agent struct {
 	config     config.Config
 	mode       string
@@ -269,11 +274,16 @@ func (a *agent) describeDevice(device discovery.Device, vendor hw.Vendor) {
 	}
 }
 
-func traceDevice(l *loader.Loader, device discovery.Device, vendor hw.Vendor) error {
+func traceDevice(l deviceTracer, device discovery.Device, vendor hw.Vendor) error {
 	vendorID := hw.GetVendorID(vendor.Name())
 
 	for _, node := range device.Nodes {
-		if err := l.AddDevice(node.Major, node.Minor, vendorID); err != nil {
+		err := l.AddDevice(node.Major, node.Minor, vendorID)
+		if errors.Is(err, loader.ErrDeviceLimit) {
+			log.Printf("%s is not traced: %v", node.Path, err)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}

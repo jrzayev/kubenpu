@@ -19,6 +19,7 @@ const (
 	ivpuFenceMapJobEvents                 = "job_events"
 	ivpuFenceMapJobs                      = "jobs"
 	ivpuFenceMapJobsDropped               = "jobs_dropped"
+	ivpuFenceProgKubenpuIvpuFenceDestroy  = "kubenpu_ivpu_fence_destroy"
 	ivpuFenceProgKubenpuIvpuFenceInit     = "kubenpu_ivpu_fence_init"
 	ivpuFenceProgKubenpuIvpuFenceSignaled = "kubenpu_ivpu_fence_signaled"
 	ivpuFenceVarNpuDriver                 = "npu_driver"
@@ -68,6 +69,7 @@ type ivpuFenceSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type ivpuFenceProgramSpecs struct {
+	KubenpuIvpuFenceDestroy  *ebpf.ProgramSpec `ebpf:"kubenpu_ivpu_fence_destroy"`
 	KubenpuIvpuFenceInit     *ebpf.ProgramSpec `ebpf:"kubenpu_ivpu_fence_init"`
 	KubenpuIvpuFenceSignaled *ebpf.ProgramSpec `ebpf:"kubenpu_ivpu_fence_signaled"`
 }
@@ -136,12 +138,14 @@ type ivpuFenceVariables struct {
 //
 // It can be passed to loadIvpuFenceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type ivpuFencePrograms struct {
+	KubenpuIvpuFenceDestroy  *ebpf.Program `ebpf:"kubenpu_ivpu_fence_destroy"`
 	KubenpuIvpuFenceInit     *ebpf.Program `ebpf:"kubenpu_ivpu_fence_init"`
 	KubenpuIvpuFenceSignaled *ebpf.Program `ebpf:"kubenpu_ivpu_fence_signaled"`
 }
 
 func (p *ivpuFencePrograms) Close() error {
 	return _IvpuFenceClose(
+		p.KubenpuIvpuFenceDestroy,
 		p.KubenpuIvpuFenceInit,
 		p.KubenpuIvpuFenceSignaled,
 	)

@@ -3,7 +3,6 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
-#define MAX_ENTRIES_LSM_DEVICES	256
 #define MAX_ENTRIES_PODS	4096
 #define MAX_ENTRIES_KUBEPODS	8
 #define MAX_ENTRIES_ACCESS_EVENTS	(256 * 1024)
@@ -27,7 +26,7 @@ const volatile __u8 unknown_verdict = ACCESS_DENY;
 
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, MAX_ENTRIES_LSM_DEVICES);
+  __uint(max_entries, MAX_ENTRIES_DEVICES);
   __type(key, struct device_key);
   __type(value, __u8);
 } devices SEC(".maps");
