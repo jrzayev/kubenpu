@@ -289,6 +289,7 @@ reload() {
   fi
 
   sleep $((10 * slow))
+  check_dropped 'before the driver reload'
   count=$(agent_log | grep -c 'module amdgpu traced')
   save reboot needed
   if ! wait_until 30 unload_driver; then
@@ -307,7 +308,7 @@ reload() {
   if start_worker hwtest-a 180; then
     allocate hwtest-a 1024
   fi
-  check_dropped
+  check_dropped_after_reload
   stop_workers
   stop_agent
 }

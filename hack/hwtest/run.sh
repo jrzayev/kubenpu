@@ -17,6 +17,7 @@ listen=192.168.2.222
 minutes=120
 patience=15
 output=$HOME/kubenpu-hwtest
+only=
 machine=${1:-}
 variables=()
 service_environment=()
@@ -57,6 +58,7 @@ usage: hack/hwtest/run.sh tpu|l4|amd [options]
   --minutes MINUTES   the timer destroys the machine after this time, default 120
   --patience MINUTES  stop waiting when the machine does not answer for this time, default 15
   --output DIRECTORY  directory for the reports, default ~/kubenpu-hwtest
+  --only nvdriver     l4: run only the nvdriver parts, without k3s, the LLM and the BPF LSM
 USAGE
 
   if [[ -n $directory ]]; then
@@ -100,6 +102,7 @@ read_options() {
       --minutes) minutes=$2 ;;
       --patience) patience=$2 ;;
       --output) output=$2 ;;
+      --only) only=$2 ;;
       *)
         if ! variable_names | grep -x -- "$name" > /dev/null; then
           usage >&2
@@ -124,6 +127,7 @@ read_options() {
 
   [[ $port$minutes$patience =~ ^[0-9]+$ ]] || die '--port, --minutes and --patience are numbers'
   ((minutes >= 30)) || die '--minutes must be 30 or more'
+  [[ -z $only || $machine-$only == l4-nvdriver ]] || die '--only works only as: run.sh l4 --only nvdriver'
 }
 
 tf() {
@@ -206,6 +210,7 @@ check_laptop() {
 
   git -C "$repo" cat-file -e HEAD:hack/hwtest/lib.sh 2> /dev/null || die 'hack/hwtest is not in the current commit'
   git -C "$repo" diff --quiet HEAD || die 'there are changes that are not committed, the test uses the current commit'
+  [[ -z $(git -C "$repo" ls-files --others --exclude-standard hack/hwtest) ]] || die 'hack/hwtest has a new file that is not committed, the test uses the current commit'
   if [[ $(loginctl show-user "$(id -un)" -P Linger 2> /dev/null) != yes ]]; then
     echo "The timer stops when you log out. To keep it running: loginctl enable-linger"
   fi
@@ -244,6 +249,19 @@ save_image() {
   docker save "$1" | gzip -1 > "$bundle/images/$2.tar.gz"
 }
 
+build_cluster() {
+  "${docker_build[@]}" -t kubenpu-hwtest-agent:hwtest "$source" && save_image kubenpu-hwtest-agent:hwtest agent || return 1
+  if [[ $machine != amd ]]; then
+    "${docker_build[@]}" -t "kubenpu-hwtest-worker:$machine" -f "$source/hack/hwtest/Dockerfile" --target "$machine" "$source" &&
+      save_image "kubenpu-hwtest-worker:$machine" worker || return 1
+  fi
+
+  download "$k3s_url" k3s "$k3s_sum" && download "$helm_url" helm.tar.gz "$helm_sum" &&
+    cp "$cache/k3s" "$bundle/bin/k3s" &&
+    tar -xzf "$cache/helm.tar.gz" -C "$bundle/bin" --strip-components=1 linux-amd64/helm &&
+    cp -R "$source/deploy/helm" "$bundle/chart"
+}
+
 build() {
   local source=$results/source container docker_build=(docker build --platform linux/amd64)
 
@@ -255,17 +273,8 @@ build() {
     container=$(docker create --platform linux/amd64 kubenpu-hwtest-binaries:hwtest none) &&
     docker cp "$container:/out/." "$bundle/bin" && docker rm "$container" > /dev/null || return 1
 
-  "${docker_build[@]}" -t kubenpu-hwtest-agent:hwtest "$source" && save_image kubenpu-hwtest-agent:hwtest agent || return 1
-  if [[ $machine != amd ]]; then
-    "${docker_build[@]}" -t "kubenpu-hwtest-worker:$machine" -f "$source/hack/hwtest/Dockerfile" --target "$machine" "$source" &&
-      save_image "kubenpu-hwtest-worker:$machine" worker || return 1
-  fi
-
-  download "$k3s_url" k3s "$k3s_sum" && download "$helm_url" helm.tar.gz "$helm_sum" &&
-    cp "$cache/k3s" "$bundle/bin/k3s" &&
-    tar -xzf "$cache/helm.tar.gz" -C "$bundle/bin" --strip-components=1 linux-amd64/helm &&
-    chmod 755 "$bundle"/bin/* &&
-    cp -R "$source/hack/hwtest" "$bundle/hwtest" && cp -R "$source/deploy/helm" "$bundle/chart" &&
+  [[ -n $only ]] || build_cluster || return 1
+  chmod 755 "$bundle"/bin/* && cp -R "$source/hack/hwtest" "$bundle/hwtest" &&
     tar -cf "$results/bundle.tar" -C "$bundle" . || return 1
   rm -rf "$source" "$bundle"
 }
@@ -427,6 +436,7 @@ send() {
 HWTEST_RUN=$run
 HWTEST_COMMIT=$commit
 HWTEST_DEADLINE=$((deadline - 600))
+HWTEST_ONLY=$only
 SETTINGS
   keep_trying 20 send_part "$sum" 2>> "$results/ssh.log" && keep_trying 5 unpack "$sum" 2>> "$results/ssh.log"
 }

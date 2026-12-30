@@ -8,6 +8,7 @@
 #define MAX_HANDLERS	2
 #define MAX_HANDOVER_NS	1000000000ULL
 
+#define HOOK_NONE	0
 #define HOOK_FENTRY	1
 #define HOOK_KPROBE	2
 
@@ -95,11 +96,11 @@ static __always_inline __u64 process_start_ns(struct task_struct *task) {
   return start_ns;
 }
 
-static __always_inline bool kprobe_active(__u8 handler) {
+static __always_inline __u32 active_hook(__u8 handler) {
   __u32 zero = 0;
 
   struct module_settings *settings = bpf_map_lookup_elem(&module_config, &zero);
-  return settings && settings->hooks[handler] == HOOK_KPROBE;
+  return settings ? settings->hooks[handler] : HOOK_NONE;
 }
 
 static __always_inline void set_device(struct module_call *call, struct file *file) {
@@ -113,7 +114,14 @@ static __always_inline void set_device(struct module_call *call, struct file *fi
 }
 
 static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 hook, __u8 handler) {
-  if (hook == HOOK_KPROBE && !kprobe_active(handler)) {
+  __u32 active = active_hook(handler);
+  if (active == HOOK_NONE) {
+    struct module_call ignored = {.cmd = cmd};
+
+    call_lost(&ignored, handler);
+    return 0;
+  }
+  if (hook == HOOK_KPROBE && active != HOOK_KPROBE) {
     return 0;
   }
 

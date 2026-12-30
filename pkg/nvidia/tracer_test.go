@@ -4,12 +4,17 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
@@ -23,6 +28,9 @@ const (
 	testFile      = uint64(0xFFFF000000001000)
 	testTGID      = 42
 	testCgroup    = 100
+
+	testControlCall = 0xC020462A
+	testAllocCall   = 0xC030462B
 )
 
 func newTestTracer(t *testing.T, snapshot func() ([]openfiles.Holder, error)) *Tracer {
@@ -291,6 +299,137 @@ func TestCloseWithoutLoad(t *testing.T) {
 		if err := tracer.Close(); err != nil {
 			t.Errorf("Close() error = %v, want nil", err)
 		}
+	}
+}
+
+func TestCallsDuringAttach(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to load eBPF programs")
+	}
+
+	path := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(path, "random", "parameters"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	file, err := os.Open("/dev/urandom")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer file.Close()
+
+	saved := modules
+	defer func() { modules = saved }()
+	modules = []modhook.Module{{
+		Name:     "random",
+		Handlers: []modhook.Handler{{Index: handlerRM, Ioctl: "random_ioctl", Program: programsRM}},
+	}}
+
+	for _, hookType := range []modhook.HookType{modhook.HookFentry, modhook.HookKprobe} {
+		t.Run(hookType.String(), func(t *testing.T) {
+			tracer, err := New(Options{ModulePath: path, KprobeOnly: hookType == modhook.HookKprobe, Changed: func() {}})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			defer tracer.Close()
+
+			var calls atomic.Uint64
+			var stopped atomic.Bool
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				var argument [48]byte
+				for !stopped.Load() {
+					unix.Syscall(unix.SYS_IOCTL, file.Fd(), testAllocCall, uintptr(unsafe.Pointer(&argument[0])))
+					calls.Add(1)
+				}
+			})
+			defer wg.Wait()
+			defer stopped.Store(true)
+
+			skippedAfter := func(more uint64) uint64 {
+				for last := calls.Load() + more; calls.Load() < last; {
+					time.Sleep(time.Millisecond)
+				}
+				skipped, serr := tracer.SkippedEvents()
+				if serr != nil {
+					t.Fatalf("SkippedEvents() error = %v", serr)
+				}
+				return skipped
+			}
+
+			skippedAfter(1)
+			before := calls.Load()
+			if err = tracer.Update(time.Now()); err != nil {
+				t.Fatalf("Update() error = %v", err)
+			}
+			during := calls.Load() - before
+
+			skipped := skippedAfter(2)
+			t.Logf("%d of %d calls skipped", skipped, during)
+			if skipped > during/4 {
+				t.Errorf("%d of %d calls skipped while the hooks were attached", skipped, during)
+			}
+			if got := skippedAfter(10000); got != skipped {
+				t.Errorf("%d calls skipped after the hooks were attached, want none", got-skipped)
+			}
+
+			settings := readSettings(t, tracer)
+			if got := settings.Hooks[handlerRM]; got != uint32(hookType) {
+				t.Errorf("hook type = %d, want %d", got, hookType)
+			}
+			process := readState(t, tracer).processes[uint32(os.Getpid())]
+			if got := Unknown(process.Unknown); skipped > 0 && got != UnknownCallLost {
+				t.Errorf("memory of the process is %q, want %q", got, UnknownCallLost)
+			}
+		})
+	}
+}
+
+func TestCallBeforeSettings(t *testing.T) {
+	const program = "kubenpu_nvidia_rm_kprobe"
+
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to load eBPF programs")
+	}
+
+	spec, err := loadBpf()
+	if err != nil {
+		t.Fatalf("loadBpf() error = %v", err)
+	}
+	maps.DeleteFunc(spec.Programs, func(name string, _ *ebpf.ProgramSpec) bool { return name != program })
+
+	objects, err := ebpf.NewCollection(spec)
+	if err != nil {
+		t.Fatalf("NewCollection() error = %v", err)
+	}
+	defer objects.Close()
+
+	hook, err := link.Kprobe("random_ioctl", objects.Programs[program], nil)
+	if err != nil {
+		t.Fatalf("Kprobe() error = %v", err)
+	}
+	defer hook.Close()
+
+	file, err := os.Open("/dev/urandom")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer file.Close()
+
+	tgid := uint32(os.Getpid())
+	processes := objects.Maps["nvidia_processes"]
+	var process bpfNvidiaProcess
+
+	unix.Syscall(unix.SYS_IOCTL, file.Fd(), testControlCall, 0)
+	if err = processes.Lookup(&tgid, &process); !errors.Is(err, ebpf.ErrKeyNotExist) {
+		t.Errorf("Lookup() after a control call error = %v, want %v", err, ebpf.ErrKeyNotExist)
+	}
+
+	unix.Syscall(unix.SYS_IOCTL, file.Fd(), testAllocCall, 0)
+	if err = processes.Lookup(&tgid, &process); err != nil {
+		t.Fatalf("Lookup() after an allocation error = %v", err)
+	}
+	if got := Unknown(process.Unknown); got != UnknownCallLost {
+		t.Errorf("memory of the process is %q, want %q", got, UnknownCallLost)
 	}
 }
 

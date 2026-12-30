@@ -14,6 +14,7 @@ slow=${HWTEST_SLOW:-1}
 load_seconds=${HWTEST_LOAD_SECONDS:-600}
 port=${HWTEST_METRICS_PORT:-30080}
 commit=${HWTEST_COMMIT:-unknown}
+only=${HWTEST_ONLY:-}
 deadline=${HWTEST_DEADLINE:-$(($(date +%s) + 6000))}
 export HWTEST_DEADLINE=$deadline
 
@@ -257,6 +258,7 @@ run_part() {
     skip "$title" 'no time is left before the machine is destroyed'
   else
     save current "$name"
+    sync "$state"/* "$report" 2> /dev/null
     ((seconds < left)) || seconds=$left
     timeout --kill-after=20 "$seconds" "$script" part "$name" "$title" || code=$?
     case $code in
@@ -357,14 +359,26 @@ labels() {
     }' "$metrics" | sort -u | paste -sd' '
 }
 
-check_dropped() {
+dropped_events() {
   scrape
-  expect "$title, dropped events" "$(awk '
+  awk '
     /^kubenpu_events_dropped_total[{]/ && $NF > 0 && match($0, /reason="[^"]*"/) {
       reason = substr($0, RSTART + 8, RLENGTH - 9)
-      if (reason != "not_pod") text = text reason "=" $NF " "
+      if (reason != "not_pod") text = text (text == "" ? "" : " ") reason "=" $NF
     }
-    END { print text == "" ? 0 : text }' "$metrics")" 0
+    END { print text == "" ? 0 : text }' "$metrics"
+}
+
+check_dropped() {
+  expect "$title, dropped events${1:+ $1}" "$(dropped_events)" 0
+}
+
+check_dropped_after_reload() {
+  local check=fail dropped
+
+  dropped=$(dropped_events)
+  [[ ! $dropped =~ ^(0|program_skipped=([1-9]|10))$ ]] || check=pass
+  "$check" "$title, dropped events after the driver reload" "$dropped" '0 or up to 10 program_skipped'
 }
 
 agent_log() {
@@ -859,11 +873,14 @@ import_images() {
   done
 }
 
-setup() {
+wait_for_cloud_init() {
   if command -v cloud-init > /dev/null; then
     timeout $((600 * slow)) cloud-init status --wait > /dev/null 2>&1
   fi
+}
 
+setup() {
+  wait_for_cloud_init
   if ! start_k3s; then
     fail k3s 'not ready' ready
     show_k3s
@@ -1100,12 +1117,12 @@ run_all() {
 
   systemctl stop apt-daily.timer apt-daily-upgrade.timer 2> /dev/null
   if [[ $(load stage) != lsm ]]; then
-    say "kubenpu hardware test, $machine, run $run, $(date '+%Y-%m-%d %H:%M:%S %Z')"
+    say "kubenpu hardware test, $machine${only:+, only $only}, run $run, $(date '+%Y-%m-%d %H:%M:%S %Z')"
     tests 9>&-
-    if ! bpf_lsm_active && enable_bpf_lsm; then
+    if [[ -z $only ]] && ! bpf_lsm_active && enable_bpf_lsm; then
       save reboot needed
     fi
-    if [[ $(load reboot) == needed ]]; then
+    if [[ -z $only && $(load reboot) == needed ]]; then
       summary 'Summary before the reboot'
       save stage lsm
       reboot_machine
@@ -1115,7 +1132,7 @@ run_all() {
     say "The machine is back, $(date '+%H:%M:%S')"
   fi
 
-  run_part lsm 1800 'BPF LSM' 9>&-
+  [[ -n $only ]] || run_part lsm 1800 'BPF LSM' 9>&-
   summary Summary
   check_report
   systemctl disable --quiet "$service"

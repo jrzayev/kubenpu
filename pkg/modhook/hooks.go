@@ -3,6 +3,7 @@ package modhook
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -19,7 +20,8 @@ type hookSet struct {
 	hookType HookType
 	handlers []Handler
 	programs []*ebpf.Program
-	links    []link.Link
+	entries  []link.Link
+	exits    []link.Link
 	symbols  map[string]struct{}
 }
 
@@ -40,6 +42,22 @@ func (h Handler) Hooks(hookType HookType) []Hook {
 	)
 }
 
+func attachOrder(handlers []Handler, hookType HookType, replace bool) []Hook {
+	var hooks, exits []Hook
+
+	for _, handler := range handlers {
+		for _, h := range handler.Hooks(hookType) {
+			if h.Exit && !replace {
+				exits = append(exits, h)
+				continue
+			}
+			hooks = append(hooks, h)
+		}
+	}
+
+	return append(hooks, exits...)
+}
+
 func (s *hookSet) pins(programsPinModule bool) int {
 	switch {
 	case s == nil || s.hookType != HookFentry:
@@ -57,12 +75,12 @@ func (s *hookSet) close() error {
 	}
 
 	var errs []error
-	for i := len(s.links) - 1; i >= 0; i-- {
-		if err := s.links[i].Close(); err != nil {
+	for _, l := range slices.Concat(s.entries, s.exits) {
+		if err := l.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("failed to close hook: %w", err))
 		}
 	}
-	s.links = nil
+	s.entries, s.exits = nil, nil
 
 	for _, program := range s.programs {
 		if err := program.Close(); err != nil {
@@ -125,13 +143,9 @@ func attachHook(program *ebpf.Program, h Hook) (link.Link, error) {
 	return link.Kprobe(h.Symbol, program, nil)
 }
 
-func (t *Tracer) attachHooks(handlers []Handler, hookType HookType) (*hookSet, error) {
+func (t *Tracer) attachHooks(m *tracedModule, handlers []Handler, hookType HookType) (*hookSet, error) {
 	set := &hookSet{hookType: hookType, handlers: handlers, symbols: make(map[string]struct{})}
-
-	var hooks []Hook
-	for _, h := range handlers {
-		hooks = append(hooks, h.Hooks(hookType)...)
-	}
+	hooks := attachOrder(handlers, hookType, m.hooks != nil)
 
 	programs, err := t.loadPrograms(hooks)
 	if err != nil {
@@ -146,7 +160,11 @@ func (t *Tracer) attachHooks(handlers []Handler, hookType HookType) (*hookSet, e
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("failed to attach %s hook to %s: %w", hookType, h.Symbol, err), set.close())
 		}
-		set.links = append(set.links, l)
+		if h.Exit {
+			set.exits = append(set.exits, l)
+		} else {
+			set.entries = append(set.entries, l)
+		}
 		set.symbols[h.Symbol] = struct{}{}
 	}
 

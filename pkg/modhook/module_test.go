@@ -10,7 +10,17 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 )
+
+type testLink struct {
+	link.Link
+	close func() error
+}
+
+func (l testLink) Close() error {
+	return l.close()
+}
 
 func writeModule(t *testing.T, root, name string, files map[string]string, dirs ...string) {
 	t.Helper()
@@ -202,6 +212,63 @@ func TestHooks(t *testing.T) {
 		if got := withoutRelease.Hooks(tt.hookType); !slices.Equal(got, tt.want[1:]) {
 			t.Errorf("Hooks(%s) without release = %v, want %v", tt.hookType, got, tt.want[1:])
 		}
+	}
+}
+
+func TestAttachOrder(t *testing.T) {
+	one := []Handler{{Ioctl: "ioctl", Program: "ioctl", Release: "release", ReleaseProgram: "release"}}
+	two := append(slices.Clone(one), Handler{Index: 1, Ioctl: "second", Program: "second"})
+
+	tests := []struct {
+		name     string
+		handlers []Handler
+		hookType HookType
+		replace  bool
+		want     []string
+	}{
+		{"first fentry", one, HookFentry, false, []string{"release_fentry", "ioctl_fentry", "ioctl_fexit"}},
+		{"first kprobe", one, HookKprobe, false, []string{"release_kprobe", "ioctl_kprobe", "ioctl_kretprobe"}},
+		{
+			"first, two functions", two, HookFentry, false,
+			[]string{"release_fentry", "ioctl_fentry", "second_fentry", "ioctl_fexit", "second_fexit"},
+		},
+		{"fentry after kprobe", one, HookFentry, true, []string{"release_fentry", "ioctl_fexit", "ioctl_fentry"}},
+		{
+			"kprobe after fentry, two functions", two, HookKprobe, true,
+			[]string{"release_kprobe", "ioctl_kretprobe", "ioctl_kprobe", "second_kretprobe", "second_kprobe"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var programs []string
+			for _, h := range attachOrder(tt.handlers, tt.hookType, tt.replace) {
+				programs = append(programs, h.Program)
+			}
+			if !slices.Equal(programs, tt.want) {
+				t.Errorf("attachOrder() = %v, want %v", programs, tt.want)
+			}
+		})
+	}
+}
+
+func TestCloseOrder(t *testing.T) {
+	var closed []string
+	hook := func(name string) link.Link {
+		return testLink{close: func() error {
+			closed = append(closed, name)
+			return nil
+		}}
+	}
+
+	set := &hookSet{exits: []link.Link{hook("exit")}, entries: []link.Link{hook("release"), hook("entry")}}
+	for range 2 {
+		if err := set.close(); err != nil {
+			t.Errorf("close() error = %v, want nil", err)
+		}
+	}
+	if want := []string{"release", "entry", "exit"}; !slices.Equal(closed, want) {
+		t.Errorf("closed = %v, want %v", closed, want)
 	}
 }
 

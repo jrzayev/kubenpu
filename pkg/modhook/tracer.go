@@ -246,7 +246,7 @@ func (t *Tracer) attachFentry(m *tracedModule) (*hookSet, string, error) {
 		return nil, strings.Join(missing, ", ") + " not found in module BTF", nil
 	}
 
-	set, err := t.attachHooks(handlers, HookFentry)
+	set, err := t.attachHooks(m, handlers, HookFentry)
 	if errors.Is(err, ebpf.ErrNotSupported) {
 		return nil, "fentry not available, a module needs CAP_SYS_ADMIN", nil
 	}
@@ -268,7 +268,7 @@ func (t *Tracer) attachKprobe(m *tracedModule) (*hookSet, error) {
 		return nil, nil
 	}
 
-	return t.attachHooks(handlers, HookKprobe)
+	return t.attachHooks(m, handlers, HookKprobe)
 }
 
 func (t *Tracer) logHooks(module string, set *hookSet, reason string) {
@@ -308,7 +308,7 @@ func (t *Tracer) balance(m *tracedModule, state moduleState, now time.Time) erro
 	}
 	m.changedAt = now
 
-	set, err := t.attachHooks(m.hooks.handlers, want)
+	set, err := t.attachHooks(m, m.hooks.handlers, want)
 	if err != nil {
 		return err
 	}

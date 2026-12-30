@@ -21,6 +21,8 @@ nvdriver_url=https://github.com/jrzayev/nvdriver
 nvdriver_branch='trace-rm-alloc'
 fix_url=https://github.com/nvdriver/nvdriver
 fix_commit=6a8f079b0d1db0fcc7a6a455cb41b19a5d48767d
+driver=$root/nvidia-driver
+driver_url=https://us.download.nvidia.com/XFree86/Linux-x86_64
 trace=/sys/kernel/tracing/instances/kubenpu-hwtest
 
 if [[ $(load libraries) == copied ]]; then
@@ -215,6 +217,10 @@ gpu_services() {
   systemctl list-units --plain --no-legend --state=active 'nvidia-*' '*dcgm*' 'google-cloud-ops-agent*' | awk '{ print $1 }'
 }
 
+gpu_users() {
+  fuser /dev/nvidia* 2> /dev/null | xargs -r ps -o comm= -p | sort -u | paste -sd' '
+}
+
 unload_driver() {
   modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia && [[ ! -d /sys/module/nvidia ]]
 }
@@ -232,7 +238,7 @@ check_reload() {
   stop_workers
 
   if ! wait_until 30 unload_driver; then
-    skip "$title, driver reload" "the driver is in use: $(fuser /dev/nvidia* 2> /dev/null | xargs -r ps -o comm= -p | sort -u | paste -sd' ')"
+    skip "$title, driver reload" "the driver is in use: $(gpu_users)"
     modprobe -a nvidia nvidia_uvm
   else
     sleep $((5 * slow))
@@ -246,6 +252,7 @@ check_reload() {
     if start_worker hwtest-a; then
       allocate hwtest-a 1024
     fi
+    check_dropped_after_reload
   fi
 
   ((${#services[@]} == 0)) || systemctl start "${services[@]}" 2> /dev/null
@@ -259,9 +266,9 @@ host() {
   check_values
   check_trace
   check_restart
+  check_dropped 'before the driver reload'
   check_reload
   show_hooks 'nvidia: module'
-  check_dropped
   stop_workers
   stop_agent
 }
@@ -392,8 +399,9 @@ log_nvdriver() {
 
 nvdriver_failed() {
   fail "$title" "$1" 'it works'
-  dmesg | tail -n 150 | log_nvdriver cat
   show 15 cat "$nvdriver_log"
+  show 5 dmesg
+  dmesg | tail -n 150 | log_nvdriver cat
 }
 
 make_nvdriver() {
@@ -409,6 +417,7 @@ apply_fix() {
 nvdriver_build() {
   local headers start
 
+  wait_for_cloud_init
   start=$(date +%s)
   headers=/lib/modules/$(uname -r)/build
   sysctl -q -w kernel.panic=10
@@ -454,23 +463,65 @@ nvdriver_build() {
   save nvdriver built
 }
 
+unpack_driver() {
+  local file=NVIDIA-Linux-x86_64-$1.run firmware=/lib/firmware/nvidia/$1/gsp_ga10x.bin skip
+
+  rm -rf "$driver"
+  mkdir -p "$driver"
+  cd "$driver" || return
+  curl -fsSL --retry 3 --remote-name-all "$driver_url/$1/$file" "$driver_url/$1/$file.sha256sum" &&
+    sha256sum --check "$file.sha256sum" &&
+    skip=$(head -n 50 "$file" | sed -n 's/^skip=//p') &&
+    tail -n "+$skip" "$file" | zstd -dc | tar -x --no-same-owner kernel-open/nvidia/nv-kernel.o_binary firmware/gsp_ga10x.bin &&
+    { cmp -s firmware/gsp_ga10x.bin "$firmware" || install -D -m 0644 firmware/gsp_ga10x.bin "$firmware"; }
+}
+
+gpu_works() {
+  nvidia-smi -L | grep '^GPU 0: '
+}
+
+start_gpu() {
+  local gpu
+
+  log_nvdriver nvidia-smi
+  ! gpu_works > /dev/null 2>&1 || return 0
+
+  info "$title, nvdriver alone cannot start the GPU" "$(dmesg | grep -oE 'ga10x: (VBIOS|boot failed).*' | tail -n 2 | paste -sd';')"
+  for gpu in $(gpus); do
+    info "$title, workaround of issue 3765 for $gpu" "$(python3 "$root/hwtest/programs/erot.py" "$gpu" 2>&1 | tail -n 1)"
+  done
+  wait_until 60 gpu_works && log_nvdriver nvidia-smi
+}
+
 nvdriver_install() {
-  local services
+  local services version
 
   if [[ $(load nvdriver) != built ]]; then
     skip "$title" 'nvdriver was not built'
     return
   fi
 
-  export PATH=$HOME/.cargo/bin:$PATH
+  version=$(modinfo -F version nvidia)
+  if ! log_nvdriver unpack_driver "$version"; then
+    nvdriver_failed "the files of the driver $version cannot be downloaded or unpacked"
+    return
+  fi
+  info "$title" "the firmware comes from the official driver $version, nvdriver supports 580.178.04 and 580.196.07"
+
+  export PATH=$HOME/.cargo/bin:$PATH GSP_RM_OBJECT=$driver/kernel-open/nvidia/nv-kernel.o_binary
   stop_workers
   stop_agent
-  mapfile -t services < <(gpu_services | grep -v persistenced)
-  ((${#services[@]} == 0)) || systemctl stop "${services[@]}" 2> /dev/null
-  save reboot needed
-
   cd "$nvdriver" || return
   log_nvdriver python3 tools/install_preflight.py || info "$title" 'install_preflight.py reports problems, see the log'
+
+  mapfile -t services < <(gpu_services)
+  ((${#services[@]} == 0)) || systemctl stop "${services[@]}" 2> /dev/null
+  save reboot needed
+  if ! wait_until 30 unload_driver; then
+    nvdriver_failed "the official driver is in use: $(gpu_users)"
+    return
+  fi
+
   if ! AUTO_TUNE=0 log_nvdriver ./install.sh; then
     info "$title" "install.sh failed: $(tail -n 1 "$nvdriver_log")"
     info "$title" 'second attempt without the bridges to the original modules'
@@ -487,7 +538,9 @@ nvdriver_install() {
   pass "$title" 'nvidia_rs is loaded' 'nvidia_rs is loaded'
   save nvdriver installed
   show 5 module_info nvidia_rs
-  if log_nvdriver nvidia-smi; then
+  expect "$title, firmware files" "$(find /lib/firmware/nvidia/ad102/gsp -name '*-580.bin' -printf '%f\n' | sort | paste -sd' ')" \
+    'booter_load-580.bin booter_unload-580.bin bootloader-580.bin scrubber-580.bin'
+  if start_gpu; then
     info "$title, nvidia-smi" "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | paste -sd';')"
   else
     nvdriver_failed 'nvidia-smi does not work'
@@ -592,12 +645,14 @@ tests() {
   fi
 
   run_part overview 900 Versions
-  run_part prepare 1200 Setup
-  run_part check_tools 120 'kubenpuctl check and devices'
-  run_part host 1200 'Host mode'
-  run_part pods 1200 k3s
-  run_part llm 2100 'LLM in a pod'
-  run_part steady $((load_seconds + 900)) 'Steady load'
+  if [[ $only != nvdriver ]]; then
+    run_part prepare 1200 Setup
+    run_part check_tools 120 'kubenpuctl check and devices'
+    run_part host 1200 'Host mode'
+    run_part pods 1200 k3s
+    run_part llm 2100 'LLM in a pod'
+    run_part steady $((load_seconds + 900)) 'Steady load'
+  fi
   run_part nvdriver_build 1800 'nvdriver, build'
   run_part nvdriver_install 1200 'nvdriver, installation'
   run_part nvdriver_memory 600 'nvdriver, GPU memory'
