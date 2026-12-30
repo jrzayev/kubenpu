@@ -163,7 +163,11 @@ func (t *Tracer) updateModule(m *tracedModule, now time.Time) error {
 		return t.attach(m, now)
 	case m.retired != nil:
 		pins := m.hooks.pins(t.programsPinModule) + m.retired.pins(t.programsPinModule)
-		if state.users > pins && now.Sub(m.retiredAt) < t.opts.Handover {
+		handover := t.opts.Handover
+		if m.retired.hookType == HookFentry {
+			handover = handoverDelay
+		}
+		if state.users > pins && now.Sub(m.retiredAt) < handover {
 			return nil
 		}
 		err = m.retired.close()

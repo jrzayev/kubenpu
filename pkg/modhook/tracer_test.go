@@ -78,13 +78,18 @@ func TestHandover(t *testing.T) {
 
 	tests := []struct {
 		name    string
+		from    HookType
+		to      HookType
 		module  string
 		after   time.Duration
 		retired bool
 	}{
-		{"calls can still run", "used", time.Minute - time.Second, true},
-		{"waited long enough", "used", time.Minute, false},
-		{"nobody uses the module", "idle", 0, false},
+		{"kprobe to fentry, calls can still run", HookKprobe, HookFentry, "used", time.Minute - time.Second, true},
+		{"kprobe to fentry, waited long enough", HookKprobe, HookFentry, "used", time.Minute, false},
+		{"kprobe to fentry, nobody uses the module", HookKprobe, HookFentry, "idle", 0, false},
+		{"fentry to kprobe, calls can still run", HookFentry, HookKprobe, "used", handoverDelay - time.Millisecond, true},
+		{"fentry to kprobe, waited long enough", HookFentry, HookKprobe, "used", handoverDelay, false},
+		{"fentry to kprobe, nobody uses the module", HookFentry, HookKprobe, "idle", 0, false},
 	}
 
 	for _, tt := range tests {
@@ -94,12 +99,13 @@ func TestHandover(t *testing.T) {
 				t.Fatalf("readModule() error = %v", err)
 			}
 
+			symbols := map[string]struct{}{"ioctl": {}}
 			tracer := &Tracer{opts: Options{ModulePath: root, Handover: time.Minute}}
 			m := &tracedModule{
 				Module:    Module{Name: tt.module},
 				id:        state.id,
-				hooks:     &hookSet{hookType: HookFentry, symbols: map[string]struct{}{"ioctl": {}}},
-				retired:   &hookSet{hookType: HookKprobe},
+				hooks:     &hookSet{hookType: tt.to, symbols: symbols},
+				retired:   &hookSet{hookType: tt.from, symbols: symbols},
 				retiredAt: start,
 			}
 			if err = tracer.updateModule(m, start.Add(tt.after)); err != nil {
