@@ -3,12 +3,17 @@ package kfd
 import (
 	"errors"
 	"os"
+	"runtime"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
 	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
+	"golang.org/x/sys/unix"
 )
 
 func newTestTracer(t *testing.T, path string, snapshot func() ([]openfiles.Holder, error)) *Tracer {
@@ -147,6 +152,90 @@ func TestOlderProcesses(t *testing.T) {
 	if len(got) != 3 {
 		t.Errorf("Processes() = %v, want three processes", got)
 	}
+}
+
+func TestEqualCallsAfterSwitch(t *testing.T) {
+	const (
+		function = "random_ioctl"
+		waitCall = 0xC0184B0C
+		calls    = 3
+	)
+
+	tracer := newTestTracer(t, t.TempDir(), nil)
+	spec, err := loadBpf()
+	if err != nil {
+		t.Fatalf("loadBpf() error = %v", err)
+	}
+	spec.Programs[bpfProgKubenpuKfdFentry].AttachTo = function
+	spec.Programs[bpfProgKubenpuKfdFexit].AttachTo = function
+
+	objects, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{MapReplacements: tracer.sharedMaps()})
+	if err != nil {
+		t.Fatalf("NewCollectionWithOptions() error = %v", err)
+	}
+	defer objects.Close()
+
+	reader, err := ringbuf.NewReader(tracer.objs.KfdEvents)
+	if err != nil {
+		t.Fatalf("NewReader() error = %v", err)
+	}
+	defer reader.Close()
+
+	file, err := os.Open("/dev/urandom")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer file.Close()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	attach := func(hook link.Link, err error) {
+		t.Helper()
+
+		if err != nil {
+			t.Fatalf("failed to attach to %s: %v", function, err)
+		}
+		t.Cleanup(func() { _ = hook.Close() })
+	}
+	check := func(step string, hookType modhook.HookType, recorded int, skipped uint64) {
+		t.Helper()
+
+		settings := bpfModuleSettings{Hooks: [2]uint32{uint32(hookType)}}
+		if err := tracer.objs.KfdConfig.Put(uint32(0), &settings); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+		for range calls {
+			time.Sleep(time.Millisecond)
+			unix.Syscall(unix.SYS_IOCTL, file.Fd(), waitCall, 0)
+		}
+
+		events := 0
+		reader.SetDeadline(time.Now())
+		_, err := reader.Read()
+		for ; err == nil; _, err = reader.Read() {
+			events++
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Read() error = %v", err)
+		}
+
+		got, err := tracer.SkippedEvents()
+		if err != nil || events != recorded || got != skipped {
+			t.Errorf("%s: %d calls recorded, %d skipped, error %v, want %d recorded, %d skipped", step, events, got, err,
+				recorded, skipped)
+		}
+	}
+
+	attach(link.Kprobe(function, objects.Programs[bpfProgKubenpuKfdKprobe], nil))
+	check("kprobe without a return", modhook.HookKprobe, 0, calls-1)
+
+	attach(link.AttachTracing(link.TracingOptions{Program: objects.Programs[bpfProgKubenpuKfdFexit]}))
+	attach(link.AttachTracing(link.TracingOptions{Program: objects.Programs[bpfProgKubenpuKfdFentry]}))
+	check("switched to fentry", modhook.HookFentry, calls, calls)
+
+	attach(link.Kretprobe(function, objects.Programs[bpfProgKubenpuKfdKretprobe], nil))
+	check("switched back to kprobe", modhook.HookKprobe, calls, calls)
 }
 
 func TestCloseWithoutLoad(t *testing.T) {

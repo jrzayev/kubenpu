@@ -38,6 +38,7 @@ struct module_call {
   __u64  cgroup_id;
   __u64  file;
   __u64  arg;
+  __u64  switches;
   __u32  cmd;
   __u32  minor;
   __u16  major;
@@ -125,8 +126,8 @@ static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 h
     return 0;
   }
 
-  struct module_call *call = bpf_task_storage_get(&module_calls, bpf_get_current_task_btf(), NULL,
-                                                  BPF_LOCAL_STORAGE_GET_F_CREATE);
+  struct task_struct *task = bpf_get_current_task_btf();
+  struct module_call *call = bpf_task_storage_get(&module_calls, task, NULL, BPF_LOCAL_STORAGE_GET_F_CREATE);
   if (!call) {
     return 0;
   }
@@ -134,7 +135,7 @@ static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 h
   __u64 start_ns = bpf_ktime_get_ns();
   if (call->active) {
     if (call->hook != hook && call->file == (__u64)file && call->cmd == cmd && call->arg == arg &&
-        start_ns - call->start_ns < MAX_HANDOVER_NS) {
+        call->switches == task->nvcsw && start_ns - call->start_ns < MAX_HANDOVER_NS) {
       return 0;
     }
 
@@ -148,6 +149,7 @@ static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 h
   call->cgroup_id = bpf_get_current_cgroup_id();
   call->file = (__u64)file;
   call->arg = arg;
+  call->switches = task->nvcsw;
   call->cmd = cmd;
   call->hook = hook;
   call->handler = handler;
