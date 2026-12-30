@@ -424,7 +424,7 @@ send_part() {
 }
 
 unpack() {
-  on_machine "cd $remote && tar --no-same-owner -xf bundle-$1 && cat > settings" < "$results/settings" &&
+  on_machine "cd $remote && rm -rf bin hwtest chart images && tar --no-same-owner -xf bundle-$1 && cat > settings" < "$results/settings" &&
     on_machine "rm -f $remote/bundle-*" < /dev/null
 }
 
