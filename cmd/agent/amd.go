@@ -91,7 +91,7 @@ func (d *amdDevices) readState() []string {
 
 func (d *amdDevices) refreshIfChanged() {
 	state := d.readState()
-	if slices.Equal(state, d.state) {
+	if slices.Equal(state, d.state) && len(d.unprotected) == 0 {
 		return
 	}
 

@@ -29,11 +29,16 @@ exists=no
 connected=no
 timer=no
 interrupts=0
+apply_failed='terraform apply failed'
+unreadable='the list of machines or the Terraform state cannot be read'
 
 case $machine in
   tpu) directory=tpu port=18081 ;;
   l4) directory=nvidia-l4 port=18082 ;;
-  amd) directory=amd-mi300x port=18083 ;;
+  amd)
+    directory=amd-mi300x port=18083
+    variables=(-var size=gpu-mi325x1-256gb -var region=tor1)
+    ;;
   *) directory='' port='' ;;
 esac
 unit=kubenpu-hwtest-$machine
@@ -58,6 +63,7 @@ USAGE
     echo
     echo "Terraform variables, the defaults are in hack/terraform/$directory/variables.tf:"
     variable_names | tr _ - | sed 's/^/  --/'
+    [[ $machine != amd ]] || echo 'run.sh uses --size gpu-mi325x1-256gb and --region tor1 instead of these defaults.'
   fi
 }
 
@@ -133,23 +139,32 @@ terraform_value() {
   printf '%s\n' "${value%\"}"
 }
 
+gcloud_names() {
+  local code=0
+
+  gcloud "$@" --project "$project" --format='value(name)' 2> "$results/list.log" || code=1
+  cat "$results/list.log" >&2
+  ((code == 0)) && ! grep -qiE 'not (succeed|respond)|unreachable|incomplete' "$results/list.log"
+}
+
 cloud_list() {
   local token url answer
 
   case $machine in
     tpu)
-      gcloud compute tpus tpu-vm list --project "$project" --zone "$zone" --format='value(name)' |
-        sed -n 's|^\(.*/\)\{0,1\}kubenpu-tpu$|TPU VM kubenpu-tpu|p'
+      gcloud_names compute tpus tpu-vm list --zone "$zone" | sed -n 's|^\(.*/\)\{0,1\}kubenpu-tpu$|TPU VM kubenpu-tpu|p'
       ;;
     l4)
-      gcloud compute instances list --project "$project" --filter='name=gpu' --format='value(name)' | sed 's/^/instance /' &&
-        gcloud compute disks list --project "$project" --filter='name=gpu' --format='value(name)' | sed 's/^/disk /'
+      gcloud_names compute instances list --filter='name=gpu' | sed 's/^/instance /' &&
+        gcloud_names compute disks list --filter='name=gpu' | sed 's/^/disk /'
       ;;
     amd)
       token=$(tr -d '[:space:]' < "$HOME/.config/digitalocean/token") || return 1
       for url in 'droplets?type=gpus&' 'droplets?' 'firewalls?' 'account/keys?'; do
         answer=$(curl -fsS --max-time 30 --config - <<< "header = \"Authorization: Bearer $token\"
 url = \"https://api.digitalocean.com/v2/${url}per_page=200\"") || return 1
+        answer=${answer//[[:space:]]/}
+        [[ $answer == '{'*'"meta":'*'}' ]] || return 1
         [[ $answer != *'"name":"kubenpu-amd-mi300x"'* ]] || echo "kubenpu-amd-mi300x in ${url%%\?*}"
       done
       ;;
@@ -157,7 +172,12 @@ url = \"https://api.digitalocean.com/v2/${url}per_page=200\"") || return 1
 }
 
 leftovers() {
-  tf state list 2> /dev/null | grep -v '^data[.]' | sed 's/^/terraform state: /'
+  local resources
+
+  if ! resources=$(tf state list 2> "$results/state.log"); then
+    grep -q 'No state file was found' "$results/state.log" || return 1
+  fi
+  sed -n '/^data[.]/d; s/^./terraform state: &/p' <<< "$resources"
   cloud_list
 }
 
@@ -441,11 +461,13 @@ follow() {
     if fetch; then
       answered=$SECONDS
       told=$SECONDS
+      ! grep '^== ' "$results/answer" > /dev/null || fetch_files
       case $status in
         finished)
           [[ $complete == no ]] || return 0
           ;;
         reboot)
+          ((rebooted > 0)) || fetch_files
           if [[ $complete == yes ]] && ((rebooted == 0)) && on_machine "touch $remote/state/saved" 2>> "$results/ssh.log" < /dev/null; then
             echo "The report is saved in $report, the machine restarts now."
             rebooted=$SECONDS
@@ -514,25 +536,44 @@ leave() {
 }
 
 nothing_left() {
-  local attempt
+  local attempt empty=0
 
-  for ((attempt = 1; attempt <= $1; attempt++)); do
+  for ((attempt = 1; attempt <= $1 || empty > 0; attempt++)); do
     ((attempt == 1)) || sleep 10
-    if found=$(leftovers); then
-      [[ -n $found ]] || return 0
-    else
-      found='the list of machines cannot be read'
+    if ! found=$(leftovers); then
+      found=$unreadable
+      empty=0
+    elif [[ -n $found ]]; then
+      empty=0
+    elif ((++empty == $2)); then
+      return 0
     fi
   done
 
   return 1
 }
 
+destroy_machine() {
+  local attempt
+
+  for attempt in 1 2 3 4 5 6; do
+    say "terraform destroy, attempt $attempt of 6"
+    ! tf destroy -auto-approve -input=false -lock-timeout=10m "${variables[@]}" || return 0
+    ((attempt == 6)) || {
+      echo 'terraform destroy failed, it starts again in one minute, the timer stays active.'
+      sleep 60
+    }
+  done
+
+  return 1
+}
+
 destroy() {
-  local found answer=
+  local found answer= checks=3
 
   trap 'exit 130' INT
-  if nothing_left 1; then
+  [[ $problem != "$apply_failed" ]] || checks=7
+  if nothing_left 1 "$checks"; then
     remove_timer
     say 'The machine does not exist, nothing is left, the timer is stopped'
     return 0
@@ -545,13 +586,12 @@ destroy() {
     return 1
   fi
 
-  say 'terraform destroy'
-  if ! tf destroy -auto-approve -input=false -lock-timeout=10m "${variables[@]}"; then
-    say 'PROBLEM: terraform destroy failed, the timer stays active'
-    return 1
-  fi
-  if ! nothing_left 12; then
+  destroy_machine || say 'PROBLEM: terraform destroy failed, checking what is left'
+  if ! nothing_left 12 3; then
     say "PROBLEM: not everything is destroyed, the timer stays active: $(paste -sd, <<< "$found")"
+    if [[ $found != "$unreadable" && $found != *'terraform state: '* ]]; then
+      echo 'Terraform does not know it, the timer cannot destroy it. Delete it yourself in the cloud console now.'
+    fi
     return 1
   fi
 
@@ -656,7 +696,7 @@ main() {
   if [[ $exists == no ]]; then
     say 'terraform apply'
     if ! tf apply "${variables[@]}"; then
-      problem='terraform apply failed'
+      problem=$apply_failed
       finish
     fi
   fi

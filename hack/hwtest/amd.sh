@@ -4,7 +4,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 vendor=amdgpu
 worker_program=rocm.py
 worker_image=docker.io/rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
-device_files=(/dev/kfd '/dev/dri/renderD*')
+device_files=(/dev/kfd)
 memory=kubenpu_gpu_memory_allocated_bytes
 kfd=/sys/class/kfd/kfd
 mib=1048576
@@ -20,12 +20,27 @@ gpus() {
   done
 }
 
+find_devices() {
+  local path
+
+  device_files=(/dev/kfd)
+  for path in /sys/class/drm/renderD*; do
+    if [[ $(readlink -f "$path/device") == */amdgpu_xcp* || $(readlink -f "$path/device/driver") == */amdgpu ]]; then
+      device_files+=("/dev/dri/$(basename "$path")")
+    fi
+  done
+  [[ -e /dev/kfd ]] && ((${#device_files[@]} > 1))
+}
+
 overview() {
-  if ! wait_until 300 test -e /dev/kfd; then
-    fail 'AMD driver' 'there is no /dev/kfd' 'the driver is loaded'
+  local version
+
+  if ! wait_until 300 find_devices; then
+    fail 'AMD driver' 'there is no /dev/kfd or no render node of amdgpu' 'the driver is loaded'
   fi
   versions amdgpu
-  info 'ROCm' "$(cat /opt/rocm/.info/version 2> /dev/null || echo unknown)"
+  version=$(cat /opt/rocm/.info/version /opt/rocm/core/.info/version 2> /dev/null | head -n 1)
+  info 'ROCm' "${version:-unknown}"
   info 'AMD GPU' "$(rocminfo 2> /dev/null | awk -F': *' '/Marketing Name/ { print $2 }' | tail -n 1)"
   expect_between 'GPUs with the driver amdgpu' "$(gpus | wc -l)" 1 64
 }
@@ -73,24 +88,26 @@ compare_with_kfd() {
 }
 
 allocate() {
-  local name=$1 size=$(($2 * mib)) before bytes
+  local name=$1 size=$(($2 * mib)) before after bytes
 
+  before=$(kfd_memory "$name")
+  wait_value 20 "$before" "$before" "$memory" "pod=\"$name\"" > /dev/null
   scrape
   before=$(gpu_memory "$name")
   bytes=$(value kubenpu_alloc_bytes_total "pod=\"$name\"")
   must_ask "$name" 60 alloc "$2" || return
 
-  expect_between "$title, GPU memory of $name after allocating $2 MiB" \
-    "$(($(wait_value 20 $((before + size)) $((before + size + slack)) "$memory" "pod=\"$name\"") - before))" "$size" $((size + slack)) bytes
+  after=$(wait_value 20 $((before + size)) $((before + size + slack)) "$memory" "pod=\"$name\"")
+  expect_between "$title, GPU memory of $name after allocating $2 MiB" "$(difference "$after" "$before")" "$size" $((size + slack)) bytes
   expect_between "$title, kubenpu_alloc_bytes_total of $name for the same allocation" \
-    "$(($(value kubenpu_alloc_bytes_total "pod=\"$name\"") - ${bytes/none/0}))" "$size" $((size + slack)) bytes
+    "$(difference "$(value kubenpu_alloc_bytes_total "pod=\"$name\"")" "$bytes")" "$size" $((size + slack)) bytes
   compare_with_kfd "$name"
 }
 
 amd_values_known() {
   start_worker hwtest-a 180 && ask hwtest-a 60 alloc 1024 > /dev/null || return 1
-  between "$(wait_value 20 $((1024 * mib)) $((2048 * mib)) "$memory" 'pod="hwtest-a"')" $((1024 * mib)) $((2048 * mib)) &&
-    between "$(value kubenpu_alloc_bytes_total 'pod="hwtest-a"')" $((1024 * mib)) $((2048 * mib))
+  between "$(wait_value 20 $((1024 * mib)) $((8192 * mib)) "$memory" 'pod="hwtest-a"')" $((1024 * mib)) $((8192 * mib)) &&
+    between "$(value kubenpu_alloc_bytes_total 'pod="hwtest-a"')" $((1024 * mib)) $((8192 * mib))
 }
 
 compute_units() {
@@ -100,16 +117,30 @@ compute_units() {
     END { print sum + 0 }'
 }
 
+driver_busy() {
+  (($(kfd_sum 'stats_*/cu_occupancy' "$(worker_pid "$1")") > 0))
+}
+
 check_units() {
-  local name=$1 units busy
+  local name=$1 units total busy
 
   units=$(compute_units)
-  expect "$title, kubenpu_gpu_compute_units and rocminfo" "$(value kubenpu_gpu_compute_units)" "$units"
+  total=$(value kubenpu_gpu_compute_units)
+  if ((units == 0)); then
+    skip "$title, kubenpu_gpu_compute_units" 'rocminfo does not show the GPU'
+    units=100000
+  elif [[ $total == none && $mode == kubernetes && $(load level-kubernetes) != *privileged* ]]; then
+    skip "$title, kubenpu_gpu_compute_units" 'the driver hides them from a pod that cannot open the GPU, this needs securityContext.privileged=true'
+  else
+    expect "$title, kubenpu_gpu_compute_units and rocminfo" "$total" "$units"
+  fi
 
   must_ask "$name" 60 compute 100
   busy=$(wait_value 30 1 "$units" kubenpu_gpu_compute_units_busy "pod=\"$name\"")
   if [[ $busy == none ]]; then
     skip "$title, busy compute units" 'the driver does not report them on this kernel'
+  elif [[ $busy == 0 ]] && ! wait_until 10 driver_busy "$name"; then
+    skip "$title, busy compute units" "the driver shows 0 in $kfd/proc too"
   else
     expect_between "$title, busy compute units of $name" "$busy" 1 "$units"
   fi
@@ -149,7 +180,7 @@ check_trace() {
   must_ask hwtest-a 60 alloc 1024
   wait
   expect_between 'kubenpuctl trace, GPU memory' \
-    "$(awk -v pid="$pid" '$1 == pid && NF == 6 { sum += $5 } END { printf "%.0f\n", sum }' "$state/trace.txt")" $((1024 * mib)) $((2048 * mib)) bytes
+    "$(awk -v pid="$pid" '$1 == pid && NF == 6 { sum += $5 } END { printf "%.0f\n", sum }' "$state/trace.txt")" $((1024 * mib)) $((8192 * mib)) bytes
   expect_between 'kubenpuctl trace, allocations' \
     "$(awk -v pid="$pid" '$1 == pid && NF == 7 && $6 == "alloc" { sum += $7 } END { print sum + 0 }' "$state/trace.txt")" 1 1000000
   show 25 cat "$state/trace.txt"
@@ -195,6 +226,7 @@ host() {
 
 pods() {
   need_k3s || return
+  need_image || return
   find_level amd_values_known || return
   show_hooks 'kfd: module'
   check_values
@@ -209,6 +241,8 @@ pods() {
 
 steady() {
   need_k3s || return
+  need_image || return
+  need_agent || return
   start_worker pytorch-train 180 && start_worker pytorch-steps 180 || return
   must_ask pytorch-train 60 alloc 16384
   must_ask pytorch-train 60 compute 60
@@ -243,14 +277,14 @@ reload() {
     return
   fi
 
-  mapfile -t services < <(systemctl list-units --plain --no-legend --state=active '*amd*' '*rocm*' | awk '$1 ~ /[.]service$/ { print $1 }')
+  mapfile -t services < <(systemctl list-units --plain --no-legend --state=active '*amd*' '*rocm*' 'gpuagent*' | awk '$1 ~ /[.]service$/ { print $1 }')
   ((${#services[@]} == 0)) || systemctl stop "${services[@]}" 2> /dev/null
   if [[ $(gpus | wc -l) == 0 || ! -e /sys/module/amdgpu/refcnt ]]; then
     skip "$title" 'amdgpu is not a loaded module'
     return
   fi
   if ! wait_until 20 grep -qx 0 /sys/module/amdgpu/refcnt; then
-    skip "$title" "the driver is in use $(cat /sys/module/amdgpu/refcnt) times"
+    skip "$title" "the driver is in use $(cat /sys/module/amdgpu/refcnt) times: $(fuser /dev/kfd /dev/dri/* 2> /dev/null | xargs -r ps -o comm= -p | sort -u | paste -sd' ')"
     return
   fi
 

@@ -35,6 +35,21 @@ func (f fakeAccess) DeleteDevice(major, minor uint32) error {
 	return nil
 }
 
+type brokenAccess struct {
+	fakeAccess
+	broken bool
+	added  int
+}
+
+func (b *brokenAccess) AddDevice(major, minor uint32) error {
+	b.added++
+	if b.broken {
+		return errors.New("the map cannot be changed")
+	}
+
+	return b.fakeAccess.AddDevice(major, minor)
+}
+
 type fakeNvidiaSource struct {
 	memory nvidia.Memory
 	err    error
@@ -170,6 +185,78 @@ func TestNvidiaDevices(t *testing.T) {
 	}
 	if infos != 2 {
 		t.Errorf("kubenpu_device_info has %d series, want 2", infos)
+	}
+}
+
+func TestNvidiaDevicesTryAgain(t *testing.T) {
+	log.SetOutput(&strings.Builder{})
+	defer log.SetOutput(os.Stderr)
+
+	paths := nvidiaPaths(t, 511)
+	root := t.TempDir()
+	paths.DriPath, paths.SysfsDriPath = filepath.Join(root, "dri"), filepath.Join(root, "drm")
+
+	access := make(fakeAccess)
+	d := newNvidiaDevices(paths, metrics.NewCollector(), nil)
+	d.access = access
+	for node := range d.nodes {
+		access[node] = true
+	}
+	want := map[deviceNode]string{{major: 195, minor: 255}: "nvidiactl", {major: 511}: "nvidia-uvm"}
+
+	writeFile(t, paths.DriPath, "")
+	addGPU(t, paths, gpuAddress, 0)
+	d.refreshIfChanged()
+	wantNodes(t, "the devices cannot be read", &d.driverNodes, access, want)
+
+	if err := os.Remove(paths.DriPath); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	d.refreshIfChanged()
+	want[deviceNode{major: 195}] = gpuAddress
+	wantNodes(t, "without nvidia_drm", &d.driverNodes, access, want)
+
+	if err := os.MkdirAll(filepath.Join(paths.SysfsDriPath, "null"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(paths.SysfsDriPath, "null", "device"): filepath.Join(paths.SysfsPciPath, gpuAddress),
+		paths.DriPath: "/dev",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatalf("Symlink() error = %v", err)
+		}
+	}
+	d.refreshIfChanged()
+	want[deviceNode{major: 1, minor: 3}] = gpuAddress
+	wantNodes(t, "nvidia_drm loaded", &d.driverNodes, access, want)
+}
+
+func TestNvidiaDevicesProtectAgain(t *testing.T) {
+	log.SetOutput(&strings.Builder{})
+	defer log.SetOutput(os.Stderr)
+
+	paths := nvidiaPaths(t, 511)
+	access := &brokenAccess{fakeAccess: make(fakeAccess), broken: true}
+	d := newNvidiaDevices(paths, metrics.NewCollector(), nil)
+	d.access = access
+	for node := range d.nodes {
+		access.fakeAccess[node] = true
+	}
+	addGPU(t, paths, gpuAddress, 0)
+
+	d.refreshIfChanged()
+	d.refreshIfChanged()
+	if gpu := (deviceNode{major: 195}); access.fakeAccess[gpu] || access.added != 2 {
+		t.Errorf("broken map: protected = %v after %d calls, want false after 2", access.fakeAccess[gpu], access.added)
+	}
+
+	access.broken = false
+	d.refreshIfChanged()
+	d.refreshIfChanged()
+	wantNodes(t, "map works again", &d.driverNodes, access.fakeAccess, nodeNames(&d.driverNodes))
+	if access.added != 3 {
+		t.Errorf("AddDevice() was called %d times, want 3", access.added)
 	}
 }
 

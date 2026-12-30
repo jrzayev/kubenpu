@@ -36,12 +36,12 @@ kernel_channels() {
 }
 
 kubenpu_channels() {
-  awk '
+  awk -v pod="pod=\"$1\"" '
     function label(name) {
       if (!match($0, "[{,]" name "=\"[^\"]*\"")) return "none"
       return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
     }
-    index($0, "kubenpu_interrupts_total{") == 1 { sum[label("device") " " label("vector")] += $NF }
+    index($0, "kubenpu_interrupts_total{") == 1 && index($0, pod) { sum[label("device") " " label("vector")] += $NF }
     END { for (channel in sum) printf "%s %.0f\n", channel, sum[channel] }' "$metrics" | sort
 }
 
@@ -53,7 +53,7 @@ growth() {
 
 channels_agree() {
   kernel_channels > "$state/kernel-after"
-  scrape && kubenpu_channels > "$state/kubenpu-after"
+  scrape && kubenpu_channels "$1" > "$state/kubenpu-after"
   growth "$state/kernel-before" "$state/kernel-after" > "$state/kernel-growth"
   growth "$state/kubenpu-before" "$state/kubenpu-after" > "$state/kubenpu-growth"
   [[ -s $state/kernel-growth ]] && cmp -s "$state/kernel-growth" "$state/kubenpu-growth"
@@ -63,13 +63,13 @@ remember_channels() {
   sleep $((6 * slow))
   scrape
   kernel_channels > "$state/kernel-before"
-  kubenpu_channels > "$state/kubenpu-before"
+  kubenpu_channels "$1" > "$state/kubenpu-before"
 }
 
 compare_channels() {
-  local name=$1 jobs=$2 device channel wanted found check
+  local worker=$1 name=$2 jobs=$3 device channel wanted found check
 
-  wait_until 30 channels_agree
+  wait_until 30 channels_agree "$worker"
   while read -r device channel wanted found; do
     check=fail
     [[ $found != "$wanted" ]] || check=pass
@@ -84,13 +84,13 @@ run_jobs() {
   local worker=$1 count=$2 rate=$3 name answer
   name="$title, $count jobs at $rate per second"
 
-  remember_channels
+  remember_channels "$worker"
   if ! answer=$(ask "$worker" $((count / rate + 60)) jobs "$count" "$rate"); then
     fail "$name" "$answer" 'the jobs end'
     return 1
   fi
 
-  compare_channels "$name" "$count"
+  compare_channels "$worker" "$name" "$count"
   expect "$name, channel $job_channel and the number of jobs" \
     "$(awk -v channel="$job_channel" '$2 == channel { sum += $3 } END { print sum + 0 }' "$state/kubenpu-growth")" "$count"
   expect_between "$name, measured rate" "$(calculate "${answer% *} / ${answer#* }" 1)" "$(calculate "$rate * 0.95" 1)" \
@@ -114,9 +114,9 @@ check_values() {
   info "$title, DMA memory" "kubenpu $(value kubenpu_dma_mapped_bytes 'pod="hwtest-a"') bytes, VmLck of the process $(awk '$1 == "VmLck:" { printf "%.0f", $2 * 1024 }' "/proc/$(worker_pid hwtest-a)/status") bytes"
   run_jobs hwtest-a 500 100
 
-  remember_channels
+  remember_channels hwtest-a
   if must_ask hwtest-a 60 copies 100; then
-    compare_channels "$title, 100 copies without a job" 100
+    compare_channels hwtest-a "$title, 100 copies without a job" 100
   fi
 }
 
@@ -141,9 +141,9 @@ check_restart() {
   fi
   sleep $((5 * slow))
   must_ask hwtest-a 60 stop
-  remember_channels
+  remember_channels hwtest-a
   must_ask hwtest-a 60 jobs 100 50
-  wait_until 30 channels_agree
+  wait_until 30 channels_agree hwtest-a
 }
 
 host() {
@@ -201,6 +201,7 @@ rates() {
   local rate start
 
   need_k3s || return
+  need_agent || return
   start_worker jax 180 || return
   for rate in 50 150 300; do
     start=$(now_ms)
@@ -215,15 +216,16 @@ steady() {
   local jobs
 
   need_k3s || return
+  need_agent || return
   start_worker jax 180 || return
-  remember_channels
+  remember_channels jax
   must_ask jax 30 loop 100 || return
   run_load
   if ! jobs=$(ask jax 60 stop) || ((jobs == 0)); then
     fail "$title, number of jobs" "$jobs" 'more than 0'
     return
   fi
-  compare_channels "$title, $jobs jobs" "$jobs"
+  compare_channels jax "$title, $jobs jobs" "$jobs"
   check_forgotten kubenpu_interrupts_total
 }
 

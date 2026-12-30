@@ -169,6 +169,31 @@ func TestAmdDevicesTriesAgain(t *testing.T) {
 	}
 }
 
+func TestAmdDevicesProtectAgain(t *testing.T) {
+	log.SetOutput(&strings.Builder{})
+	defer log.SetOutput(os.Stderr)
+
+	h := newFakeAmdHost(t)
+	access := &brokenAccess{fakeAccess: make(fakeAccess), broken: true}
+	d := newAmdDevices(h.paths)
+	d.access = access
+
+	h.setKfd(511)
+	h.addGPU(gpuAddress, 1, 128)
+	d.refreshIfChanged()
+	if len(d.all()) != 3 || len(access.fakeAccess) != 0 {
+		t.Errorf("broken map: nodes = %v, protected %v, want three, none", d.all(), access.fakeAccess)
+	}
+
+	access.broken = false
+	d.refreshIfChanged()
+	d.refreshIfChanged()
+	wantNodes(t, "map works again", &d.driverNodes, access.fakeAccess, nodeNames(&d.driverNodes))
+	if access.added != 6 {
+		t.Errorf("AddDevice() was called %d times, want 6", access.added)
+	}
+}
+
 func TestPipelineAmd(t *testing.T) {
 	h := newFakeAmdHost(t)
 	h.setKfd(511)

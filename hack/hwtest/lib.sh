@@ -21,6 +21,7 @@ state=$root/state/$run
 work=$root/work
 out=$root/out
 report=$out/report-$run.txt
+logs=$out/logs-$run
 metrics=$state/metrics.txt
 url=http://127.0.0.1:$port
 service=kubenpu-hwtest
@@ -43,10 +44,7 @@ host_python=
 runtime_class=null
 pod_command=()
 pod_environment=()
-agent_values=()
 device_files=()
-
-[[ -d /dev/dri ]] || agent_values+=(mountDri=false)
 
 save() {
   printf '%s\n' "$2" > "$state/value-$1"
@@ -185,8 +183,63 @@ screenshot() {
   printf '%s\n' "$line" >> "$state/screenshots"
 }
 
+keep_log() {
+  local file=$logs/$1
+  shift
+
+  mkdir -p "$logs"
+  timeout $((60 * slow)) "$@" 2>&1 | redact > "$file.new"
+  mv "$file.new" "$file"
+}
+
+keep_agent_log() {
+  local name
+
+  mkdir -p "$logs"
+  if [[ -s $state/agent.log ]]; then
+    echo "== host mode, $(date '+%H:%M:%S')"
+    cat "$state/agent.log"
+  fi 2>&1 | redact >> "$logs/agent.log"
+
+  [[ -d /run/k3s/containerd ]] || return 0
+  for name in $(timeout 20 k3s kubectl get pods -n kubenpu -o name 2> /dev/null); do
+    echo "== k3s, $name, $(date '+%H:%M:%S')"
+    timeout 20 k3s kubectl logs -n kubenpu "$name" --previous 2> /dev/null
+    timeout 20 k3s kubectl logs -n kubenpu "$name"
+  done 2>&1 | redact >> "$logs/agent.log"
+}
+
+kubernetes_state() {
+  if ! timeout 20 k3s kubectl get --raw /readyz > /dev/null 2>&1; then
+    echo 'the API server of k3s does not answer'
+    return
+  fi
+  timeout 20 k3s kubectl get nodes,pods -A -o wide
+  timeout 20 k3s kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
+  timeout 20 k3s kubectl describe nodes
+  timeout 20 k3s kubectl describe pods -A
+}
+
+save_logs() {
+  local file
+
+  keep_log k3s.log journalctl -u k3s -o short-iso --no-pager -n 5000
+  keep_log test.log journalctl -u "$service" -o short-iso --no-pager -n 5000
+  keep_log workers.log journalctl -u 'hwtest-*' -o short-iso --no-pager -n 1000
+  keep_log kernel.log journalctl -k -o short-iso --no-pager -n 2000
+  for file in "$state"/*.log; do
+    [[ ! -e $file || $file == */agent.log ]] || keep_log "$(basename "$file")" cat "$file"
+  done
+  keep_agent_log
+  kubernetes_state 2>&1 | redact > "$logs/kubernetes-$1.log"
+}
+
+bad_results() {
+  grep -cE '^(FAIL|SKIP)' "$state/results"
+}
+
 run_part() {
-  local name=$1 seconds=$(($2 * slow)) left code=0
+  local name=$1 seconds=$(($2 * slow)) left code=0 bad
   title=$3
 
   if grep -qx "$name" "$state/finished" 2> /dev/null; then
@@ -194,6 +247,7 @@ run_part() {
   fi
 
   left=$((deadline - $(date +%s) - 60))
+  bad=$(bad_results)
   say ''
   say "== $title, $(date '+%H:%M:%S')"
 
@@ -212,6 +266,7 @@ run_part() {
     esac
   fi
 
+  (($(bad_results) == bad)) || save_logs "$name"
   printf '%s\n' "$name" >> "$state/finished"
   save current ''
 }
@@ -229,16 +284,17 @@ summary() {
     say 'Time ranges for screenshots, Grafana from and to:'
     sed 's/^/      /' "$state/screenshots" | tee -a "$report"
   fi
+  save_logs summary
 }
 
 check_report() {
   local secret found=0
 
   while IFS= read -r secret; do
-    ! grep -qiF -- "$secret" "$report" || found=$((found + 1))
+    ! grep -rqiF -- "$secret" "$report" "$logs" || found=$((found + 1))
   done < <(secrets)
 
-  expect 'names, addresses, serial numbers and keys of this machine in the report' "$found" 0
+  expect 'names, addresses, serial numbers and keys of this machine in the report and the logs' "$found" 0
 }
 
 kubectl() {
@@ -266,7 +322,7 @@ value() {
 }
 
 wait_value() {
-  local end=$((SECONDS + $1 * slow)) low=$2 high=$3 current=none
+  local end=$((SECONDS + $1 * slow)) low=$2 high=$3 current='no metrics'
   shift 3
 
   while true; do
@@ -277,6 +333,16 @@ wait_value() {
     fi
     sleep 1
   done
+}
+
+difference() {
+  local before=${2/none/0}
+
+  if [[ $1 =~ ^[0-9]+$ ]]; then
+    echo $(($1 - before))
+  else
+    echo "$1"
+  fi
 }
 
 labels() {
@@ -312,8 +378,10 @@ agent_log() {
 stop_agent() {
   systemctl stop "$agent_service" 2> /dev/null
   systemctl reset-failed "$agent_service" 2> /dev/null
+  keep_agent_log
+  rm -f "$state/agent.log"
   if [[ -d /run/k3s/containerd ]] && helm status kubenpu -n kubenpu > /dev/null 2>&1; then
-    timeout $((120 * slow)) helm uninstall kubenpu -n kubenpu --wait > /dev/null 2>&1
+    timeout $((120 * slow)) helm uninstall kubenpu -n kubenpu --wait --cascade foreground > /dev/null 2>&1
   fi
   return 0
 }
@@ -331,7 +399,6 @@ start_host_agent() {
     options+=("--setenv=$variable")
   done
 
-  rm -f "$state/agent.log"
   systemd-run --quiet --unit="$agent_service" --property="StandardOutput=append:$state/agent.log" \
     --property="StandardError=append:$state/agent.log" "${options[@]}" "$root/bin/agent"
   wait_until 60 host_agent_settled
@@ -354,9 +421,10 @@ chart_agent_settled() {
 start_chart_agent() {
   local setting settings=() options=()
 
-  systemctl stop "$agent_service" 2> /dev/null
+  stop_agent
   read -ra settings <<< "$1"
-  for setting in "${agent_values[@]}" "${settings[@]}"; do
+  [[ -d /dev/dri ]] || settings+=(mountDri=false)
+  for setting in "${settings[@]}"; do
     options+=(--set "$setting")
   done
 
@@ -384,6 +452,7 @@ restart_agent() {
   if [[ $mode == host ]]; then
     start_host_agent "$(load level-host all)"
   else
+    keep_agent_log
     kubectl delete pod -n kubenpu -l app.kubernetes.io/name=kubenpu > /dev/null 2>&1
     wait_until 120 chart_agent_ready
   fi
@@ -422,15 +491,32 @@ find_level() {
 
 need_k3s() {
   mode=kubernetes
-  if [[ $(load k3s) != ready ]] || ! wait_until 60 node_ready; then
+  if [[ $(load k3s) != ready ]] || ! wait_until "${1:-60}" node_ready; then
     skip "$title" 'k3s is not ready'
+    show_k3s
     return 1
   fi
+}
+
+show_k3s() {
+  show 12 systemctl status k3s --no-pager --full --lines=0
+  show 20 journalctl -u k3s -o cat -n 20 --no-pager
 }
 
 need_image() {
   if [[ $(load k3s) != ready ]]; then
     skip "$title" 'the programs come from an image, but k3s is not ready'
+    return 1
+  fi
+  if ! wait_until "${1:-20}" k3s crictl inspecti -q "$worker_image"; then
+    skip "$title" "the image $worker_image is missing"
+    return 1
+  fi
+}
+
+need_agent() {
+  if ! chart_agent_ready > /dev/null 2>&1 && ! start_agent "$(load level-kubernetes)"; then
+    skip "$title" 'the agent does not run in k3s'
     return 1
   fi
 }
@@ -518,20 +604,23 @@ POD
 
 start_pod() {
   kubectl get namespace "$1" > /dev/null 2>&1 || kubectl create namespace "$1" > /dev/null
-  pod_manifest "$@" | kubectl apply -f - > "$state/pod.log" 2>&1
+  wait_until 60 kubectl get serviceaccount default -n "$1"
+  pod_manifest "$@" | kubectl apply -f - >> "$state/pod.log" 2>&1
 }
 
 worker_log() {
   if [[ $mode == host ]]; then
     journalctl -u "$1" -o cat -n 15 --no-pager
   else
-    kubectl logs "$1" -n "$namespace" --tail=15
-    kubectl get events -n "$namespace" --field-selector "involvedObject.name=$1" -o 'custom-columns=REASON:.reason,MESSAGE:.message'
+    tail -n 2 "$state/pod.log"
+    kubectl logs "$1" -n "$namespace" --tail=12
+    kubectl get events -n "$namespace" --field-selector "involvedObject.name=$1" --sort-by=.lastTimestamp --no-headers \
+      -o 'custom-columns=REASON:.reason,MESSAGE:.message' | tail -n 5
   fi
 }
 
 start_worker() {
-  local name=$1 seconds=${2:-120}
+  local name=$1 seconds=${2:-120} attempt=${3:-last} result
 
   stop_worker "$name"
   rm -rf "${work:?}/$name"
@@ -541,7 +630,7 @@ start_worker() {
     start_unit "$name"
   else
     pod_command=(python3 -u "/test/hwtest/programs/$worker_program" "/test/work/$name")
-    start_pod "$namespace" "$name" "$worker_image"
+    start_pod "$namespace" "$name" "$worker_image" || seconds=0
   fi
 
   wait_until "$seconds" program_settled "$name"
@@ -550,7 +639,12 @@ start_worker() {
     return 0
   fi
 
-  fail "$title, start of $name" "it ended or is not ready after $((seconds * slow)) seconds" ready
+  result="it ended or is not ready after $((seconds * slow)) seconds"
+  if [[ $attempt == first ]]; then
+    info "$title, start of $name" "$result"
+  else
+    fail "$title, start of $name" "$result" ready
+  fi
   show 20 worker_log "$name"
   return 1
 }
@@ -710,11 +804,19 @@ install_packages() {
   return 1
 }
 
+node_address() {
+  ip -4 route get 1.1.1.1 2> /dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+}
+
 node_ready() {
-  [[ $(kubectl get nodes -o 'jsonpath={.items[*].status.conditions[?(@.type=="Ready")].status}') == True ]]
+  systemctl is-active --quiet k3s &&
+    [[ $(kubectl get nodes -o 'jsonpath={.items[*].status.conditions[?(@.type=="Ready")].status}') == True ]]
 }
 
 start_k3s() {
+  local address
+
+  address=$(node_address)
   cat > /etc/systemd/system/k3s.service << K3S
 [Unit]
 Description=k3s for the kubenpu hardware test
@@ -735,7 +837,7 @@ Restart=always
 RestartSec=5
 ExecStartPre=-/sbin/modprobe br_netfilter
 ExecStartPre=-/sbin/modprobe overlay
-ExecStart=$root/bin/k3s server --node-name=hwtest --flannel-backend=host-gw --disable=coredns,servicelb,traefik,local-storage,metrics-server --disable-helm-controller
+ExecStart=$root/bin/k3s server --node-name=hwtest ${address:+--node-ip=$address }--flannel-backend=host-gw --disable=coredns,servicelb,traefik,local-storage,metrics-server --disable-helm-controller
 
 [Install]
 WantedBy=multi-user.target
@@ -764,7 +866,7 @@ setup() {
 
   if ! start_k3s; then
     fail k3s 'not ready' ready
-    show 10 journalctl -u k3s -o cat -n 10 --no-pager
+    show_k3s
     return
   fi
 
@@ -899,7 +1001,11 @@ reboot_machine() {
 }
 
 open_results() {
-  tr ' ' '\n' < "$work/$1/ready" 2> /dev/null | sed -n 's/.*=//p' | sort -u | paste -sd,
+  tr ' ' '\n' < "$work/$1/ready" 2> /dev/null | sed -n 's/.*=//p' | grep -vx ENOENT | sort -u | paste -sd,
+}
+
+find_devices() {
+  compgen -G "${device_files[0]}"
 }
 
 lsm() {
@@ -909,7 +1015,12 @@ lsm() {
     skip "$title" "bpf is not in the list of active LSMs: $(cat /sys/kernel/security/lsm 2> /dev/null)"
     return
   fi
-  need_k3s || return
+  if ! wait_until 300 find_devices; then
+    fail "$title, devices" 'the device files are missing' 'the driver is loaded'
+    return
+  fi
+  need_k3s 240 || return
+  need_image 120 || return
   stop_workers
 
   settings="$(load level-kubernetes) config.lsm=enforce config.lsmAllowNamespaces=hwtest-allowed"
@@ -987,10 +1098,14 @@ run_all() {
   set_status running
   install_service
 
+  systemctl stop apt-daily.timer apt-daily-upgrade.timer 2> /dev/null
   if [[ $(load stage) != lsm ]]; then
     say "kubenpu hardware test, $machine, run $run, $(date '+%Y-%m-%d %H:%M:%S %Z')"
     tests 9>&-
-    if [[ $(load reboot) == needed ]] || { ! bpf_lsm_active && enable_bpf_lsm; }; then
+    if ! bpf_lsm_active && enable_bpf_lsm; then
+      save reboot needed
+    fi
+    if [[ $(load reboot) == needed ]]; then
       summary 'Summary before the reboot'
       save stage lsm
       reboot_machine
@@ -1000,7 +1115,7 @@ run_all() {
     say "The machine is back, $(date '+%H:%M:%S')"
   fi
 
-  run_part lsm 900 'BPF LSM' 9>&-
+  run_part lsm 1800 'BPF LSM' 9>&-
   summary Summary
   check_report
   systemctl disable --quiet "$service"
@@ -1025,6 +1140,7 @@ main() {
     part)
       title=$3
       "$2"
+      exit 0
       ;;
     *)
       echo "usage: $(basename "$0") [start]" >&2

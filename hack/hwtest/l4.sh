@@ -37,6 +37,10 @@ gpus() {
   done
 }
 
+find_devices() {
+  nvidia-smi
+}
+
 overview() {
   if wait_until 600 nvidia-smi; then
     info 'NVIDIA GPU' "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | paste -sd';')"
@@ -77,11 +81,12 @@ prepare() {
 
   if command -v nvidia-container-runtime > /dev/null && wait_until 60 kubectl get runtimeclass nvidia; then
     runtime_class=nvidia
-    if start_worker hwtest-a; then
+    if start_worker hwtest-a 120 first; then
       save runtime nvidia
       pass 'GPU in a pod' 'works with the runtime class nvidia' works
       return
     fi
+    info 'GPU in a pod' 'does not work with the runtime class nvidia'
   fi
 
   runtime_class=null
@@ -123,13 +128,14 @@ compare_with_smi() {
 allocate() {
   local name=$1 size=$(($2 * mib)) before after smi
 
+  sleep $((6 * slow))
   scrape
   before=$(gpu_memory "$name")
   smi=$(worker_smi_memory "$name")
   must_ask "$name" 60 alloc "$2" || return
 
   after=$(wait_value 20 $((before + size)) $((before + size + slack)) "$memory" "pod=\"$name\"")
-  expect_between "$title, GPU memory of $name after allocating $2 MiB" "$((${after/none/0} - before))" "$size" $((size + slack)) bytes
+  expect_between "$title, GPU memory of $name after allocating $2 MiB" "$(difference "$after" "$before")" "$size" $((size + slack)) bytes
   info "$title, nvidia-smi for the same allocation" "$((($(worker_smi_memory "$name") - smi) / mib)) MiB"
   compare_with_smi "$name"
 }
@@ -321,7 +327,7 @@ llm() {
 ask_llm() {
   curl -fsS --max-time $(($1 * slow)) "$llm_url/api/generate" \
     -d "{\"model\":\"$llm_model\",\"prompt\":\"Explain how an operating system shares one GPU between programs.\",\"stream\":false,\"options\":{\"num_predict\":200}}" 2> /dev/null |
-    sed -n 's/.*"eval_count":\([0-9]*\).*/\1/p'
+    sed -n 's/.*"eval_count": *\([0-9]*\).*/\1/p'
 }
 
 keep_asking() {
@@ -349,6 +355,7 @@ steady() {
   local helpers=()
 
   need_k3s || return
+  need_agent || return
   rm -f "$state/answers" "$state/samples"
   start_worker memory-steps || return
   must_ask memory-steps 60 loop 1024 5120 $((30 * slow))

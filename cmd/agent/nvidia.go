@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path"
 	"slices"
 	"time"
@@ -27,7 +28,7 @@ type nvidiaDevices struct {
 	paths     discovery.Paths
 	collector *metrics.Collector
 	errors    *rateLimitedLogger
-	gpus      []string
+	state     []string
 }
 
 type nvidiaReader struct {
@@ -90,30 +91,46 @@ func (d *nvidiaDevices) set(devices []discovery.Device) {
 	}
 }
 
-func (d *nvidiaDevices) refresh() {
+func (d *nvidiaDevices) refresh() bool {
 	devices, err := discovery.DiscoverNvidia(d.paths)
 	if err != nil {
 		d.errors.Print(fmt.Errorf("nvidia: %w", err))
-		return
+		return false
 	}
 
 	d.set(devices)
+	return true
+}
+
+func (d *nvidiaDevices) readState() ([]string, error) {
+	state, err := discovery.NvidiaGPUNames(d.paths.ProcNvidiaPath)
+	if err != nil || len(state) == 0 {
+		return nil, err
+	}
+
+	if entries, derr := os.ReadDir(d.paths.DriPath); derr == nil {
+		for _, entry := range entries {
+			state = append(state, entry.Name())
+		}
+	}
+
+	return state, nil
 }
 
 func (d *nvidiaDevices) refreshIfChanged() {
-	gpus, err := discovery.NvidiaGPUNames(d.paths.ProcNvidiaPath)
+	state, err := d.readState()
 	if err != nil {
 		d.errors.Print(fmt.Errorf("nvidia: %w", err))
 		return
 	}
 
-	if slices.Equal(gpus, d.gpus) {
+	protected := len(d.unprotected) == 0
+	if slices.Equal(state, d.state) && protected {
 		return
 	}
-	d.gpus = gpus
 
-	if len(gpus) > 0 {
-		d.refresh()
+	if len(state) == 0 && protected || d.refresh() {
+		d.state = state
 	}
 }
 
@@ -134,7 +151,7 @@ func startNvidia(devices *nvidiaDevices, modulePath string, collector *metrics.C
 	tracer, err := nvidia.New(nvidia.Options{
 		ModulePath: modulePath,
 		Debug:      debug,
-		Changed:    devices.refresh,
+		Changed:    func() { devices.refresh() },
 		Snapshot:   func() ([]openfiles.Holder, error) { return devices.snapshot(debug) },
 	})
 	if err != nil {

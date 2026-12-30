@@ -16,6 +16,8 @@ type driverNodes struct {
 
 	mu    sync.RWMutex
 	nodes map[deviceNode]deviceMeta
+
+	unprotected map[deviceNode]struct{}
 }
 
 func (d *driverNodes) get(node deviceNode) (deviceMeta, bool) {
@@ -54,11 +56,19 @@ func (d *driverNodes) replace(nodes map[deviceNode]deviceMeta) error {
 	}
 
 	var errs []error
+	unprotected := make(map[deviceNode]struct{})
 	for node := range nodes {
-		if _, ok := old[node]; !ok {
-			errs = append(errs, d.access.AddDevice(node.major, node.minor))
+		_, known := old[node]
+		if _, failed := d.unprotected[node]; known && !failed {
+			continue
+		}
+		if err := d.access.AddDevice(node.major, node.minor); err != nil {
+			unprotected[node] = struct{}{}
+			errs = append(errs, err)
 		}
 	}
+	d.unprotected = unprotected
+
 	for node := range old {
 		if _, ok := nodes[node]; !ok {
 			errs = append(errs, d.access.DeleteDevice(node.major, node.minor))
