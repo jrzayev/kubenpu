@@ -5,7 +5,7 @@ vendor=nvidia
 worker_program=cuda.py
 host_python=python3
 runtime_class=$(load runtime null)
-pod_environment=(NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility)
+pod_environment=(NVIDIA_VISIBLE_DEVICES=all 'NVIDIA_DRIVER_CAPABILITIES=compute,utility')
 device_files=('/dev/nvidia[0-9]*' /dev/nvidiactl /dev/nvidia-uvm)
 memory=kubenpu_gpu_memory_allocated_bytes
 mib=1048576

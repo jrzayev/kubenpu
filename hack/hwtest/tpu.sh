@@ -60,6 +60,7 @@ channels_agree() {
 }
 
 remember_channels() {
+  sleep $((6 * slow))
   scrape
   kernel_channels > "$state/kernel-before"
   kubenpu_channels > "$state/kubenpu-before"
