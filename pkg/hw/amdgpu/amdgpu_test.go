@@ -37,6 +37,8 @@ func TestIoctls(t *testing.T) {
 		0x40: hw.KindAlloc,
 		0x49: hw.KindWait,
 		0x52: hw.KindWait,
+		0xc3: hw.KindWait,
+		0xca: hw.KindWait,
 	}
 
 	got := (&Vendor{}).Ioctls()
