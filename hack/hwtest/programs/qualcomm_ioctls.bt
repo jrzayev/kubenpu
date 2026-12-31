@@ -1,0 +1,31 @@
+BEGIN
+{
+	printf("MICROSECONDS PID TID COMM FD COMMAND RESULT DURATION\n");
+	@start = nsecs;
+}
+
+tracepoint:syscalls:sys_enter_ioctl
+/((args->cmd >> 8) & 0xff) == 0x64/
+{
+	@time[tid] = nsecs;
+	@fd[tid] = args->fd;
+	@cmd[tid] = args->cmd;
+}
+
+tracepoint:syscalls:sys_exit_ioctl
+/@time[tid]/
+{
+	printf("%llu %d %d %s %d 0x%llx %lld %llu\n", (@time[tid] - @start) / 1000, pid, tid, comm, @fd[tid], @cmd[tid], args->ret,
+		(nsecs - @time[tid]) / 1000);
+	delete(@time[tid]);
+	delete(@fd[tid]);
+	delete(@cmd[tid]);
+}
+
+END
+{
+	clear(@start);
+	clear(@time);
+	clear(@fd);
+	clear(@cmd);
+}

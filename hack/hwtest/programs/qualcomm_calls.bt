@@ -1,0 +1,39 @@
+BEGIN
+{
+	printf("ready\n");
+}
+
+kprobe:qaic_create_bo_ioctl
+{
+	@device[tid] = arg0;
+	@size[tid] = *(uint64 *)arg1;
+}
+
+kretprobe:qaic_create_bo_ioctl
+/@device[tid]/
+{
+	$name = str(((struct drm_device *)@device[tid])->dev->kobj.name);
+	@alloc[$name, pid] = count();
+	if ((int32)retval == 0) {
+		@bytes[$name, pid] = sum(@size[tid]);
+	}
+	delete(@device[tid]);
+	delete(@size[tid]);
+}
+
+kprobe:qaic_execute_bo_ioctl,
+kprobe:qaic_partial_execute_bo_ioctl
+{
+	@submit[str(((struct drm_device *)arg0)->dev->kobj.name), pid] = count();
+}
+
+kprobe:qaic_wait_bo_ioctl
+{
+	@wait[str(((struct drm_device *)arg0)->dev->kobj.name), pid] = count();
+}
+
+END
+{
+	clear(@device);
+	clear(@size);
+}

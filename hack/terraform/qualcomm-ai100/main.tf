@@ -106,7 +106,9 @@ resource "aws_instance" "machine" {
 
   root_block_device {
     volume_type           = "gp3"
-    volume_size           = 60
+    volume_size           = 100
+    iops                  = 4000
+    throughput            = 1000
     delete_on_termination = true
   }
 

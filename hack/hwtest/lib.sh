@@ -41,11 +41,14 @@ vendor=
 agent_image=docker.io/library/kubenpu-hwtest-agent
 worker_image=docker.io/library/kubenpu-hwtest-worker:$machine
 worker_program=
+worker_python=python3
+worker_arguments=()
 host_python=
 runtime_class=null
 pod_command=()
 pod_environment=()
 device_files=()
+lsm_modes=(enforce)
 
 save() {
   printf '%s\n' "$2" > "$state/value-$1"
@@ -66,7 +69,7 @@ wait_until() {
 }
 
 list_secrets() {
-  local path
+  local path token
 
   hostname
   hostname -f 2> /dev/null
@@ -76,10 +79,19 @@ list_secrets() {
   cat /sys/bus/pci/devices/*/{unique_id,serial_number} 2> /dev/null
   awk '$1 == "unique_id" { print $2; printf "%x\n", $2 }' /sys/class/kfd/kfd/topology/nodes/*/properties 2> /dev/null
   timeout 20 nvidia-smi --query-gpu=uuid,serial --format=csv,noheader 2> /dev/null | tr ',' '\n'
+  sed -n 's/.*: *//p' /sys/bus/mhi/devices/*/serial_number 2> /dev/null
   for path in project/project-id instance/id instance/network-interfaces/0/access-configs/0/external-ip; do
     curl -fsS --max-time 2 -H 'Metadata-Flavor: Google' "http://169.254.169.254/computeMetadata/v1/$path" 2> /dev/null
     echo
   done
+  token=$(curl -fsS --max-time 2 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token 2> /dev/null)
+  if [[ -n $token ]]; then
+    for path in dynamic/instance-identity/document meta-data/public-hostname meta-data/public-ipv4; do
+      curl -fsS --max-time 2 -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/$path" 2> /dev/null |
+        sed -nE 's/.*"(accountId|instanceId)" *: *"([^"]*)".*/\2/p; /^[^ {}"]+$/p'
+      echo
+    done
+  fi
   ip -o address 2> /dev/null | awk '$2 != "lo" { sub(/\/.*/, "", $4); print $4 }'
 }
 
@@ -93,6 +105,7 @@ prepare_redaction() {
     sed 's/[^[:alnum:]_ :-]/./g; s/.*/s\/&\/<hidden>\/gI/' > "$state/redact.new"
 
   cat >> "$state/redact.new" << 'PATTERNS'
+s/\b1\.20\.2\.([0-9])\b/1.20.2.\x01\1/g
 s/GPU-[0-9a-f-]{8,}/<gpu>/gI
 s/\b[0-9a-f]{8}([-_][0-9a-f]{4}){3}[-_][0-9a-f]{12}\b/<id>/gI
 s/\b(ya29\.|dop_v1_|gh[a-z]_|github_pat_|AIza|eyJ|K10)[A-Za-z0-9._:-]{8,}/<token>/g
@@ -105,6 +118,7 @@ s/\b((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9]
 s/\b[A-Za-z0-9.-]+\.internal\b/<host>/g
 s/\/home\/[^\/ :"']+/\/home\/<user>/g
 s/\b[0-9a-f]{32,}\b/<id>/gI
+s/\x01//g
 PATTERNS
 
   mv "$state/redact.new" "$state/redact.sed"
@@ -178,7 +192,7 @@ now_ms() {
 }
 
 screenshot() {
-  local line="$1: from=$2 to=${3:-$(now_ms)}"
+  local line="$1: node=$machine from=$2 to=${3:-$(now_ms)}"
 
   say "GRAFANA  $line"
   printf '%s\n' "$line" >> "$state/screenshots"
@@ -562,7 +576,7 @@ start_unit() {
       k3s ctr images mount --rw "$worker_image" "$root/rootfs" > "$state/mount.log" 2>&1
     fi
     directory=/test
-    python=(/usr/bin/env python3)
+    python=(/usr/bin/env "$worker_python")
     options+=("--property=RootDirectory=$root/rootfs" --property=MountAPIVFS=yes "--property=BindPaths=$root:/test"
       "--property=BindReadOnlyPaths=$(readlink -f /etc/resolv.conf):/etc/resolv.conf /etc/hosts")
     while IFS= read -r variable; do
@@ -571,7 +585,7 @@ start_unit() {
   fi
 
   systemd-run --quiet --unit="$name" --property=LimitMEMLOCK=infinity "${options[@]}" \
-    "${python[@]}" -u "$directory/hwtest/programs/$worker_program" "$directory/work/$name"
+    "${python[@]}" -u "$directory/hwtest/programs/$worker_program" "$directory/work/$name" "${worker_arguments[@]}"
 }
 
 pod_manifest() {
@@ -643,7 +657,7 @@ start_worker() {
   if [[ $mode == host ]]; then
     start_unit "$name"
   else
-    pod_command=(python3 -u "/test/hwtest/programs/$worker_program" "/test/work/$name")
+    pod_command=("$worker_python" -u "/test/hwtest/programs/$worker_program" "/test/work/$name" "${worker_arguments[@]}")
     start_pod "$namespace" "$name" "$worker_image" || seconds=0
   fi
 
@@ -1026,7 +1040,7 @@ find_devices() {
 }
 
 lsm() {
-  local settings
+  local settings lsm_mode wanted
 
   if ! bpf_lsm_active; then
     skip "$title" "bpf is not in the list of active LSMs: $(cat /sys/kernel/security/lsm 2> /dev/null)"
@@ -1040,37 +1054,40 @@ lsm() {
   need_image 120 || return
   stop_workers
 
-  settings="$(load level-kubernetes) config.lsm=enforce config.lsmAllowNamespaces=hwtest-allowed"
-  if ! start_agent "$settings"; then
-    fail "$title, agent with access control" 'does not start' starts
-    show 10 agent_log
-    return
-  fi
-  info "$title, settings of the chart" "$settings"
-  show_hooks lsm:
-
-  for namespace in hwtest-denied hwtest-allowed; do
-    stop_worker open-device
-    rm -rf "${work:?}/$namespace"
-    mkdir -p "$work/$namespace"
-    pod_command=(python3 -u /test/hwtest/programs/opendevice.py "/test/work/$namespace" "${device_files[@]}")
-    start_pod "$namespace" open-device "$worker_image"
-    if wait_until 120 program_ready "$namespace"; then
-      info "$title, $namespace" "$(cat "$work/$namespace/ready")"
-    else
-      show 20 worker_log open-device
+  for lsm_mode in "${lsm_modes[@]}"; do
+    settings="$(load level-kubernetes) config.lsm=$lsm_mode config.lsmAllowNamespaces=hwtest-allowed"
+    if ! start_agent "$settings"; then
+      fail "$title, agent with access control" 'does not start' starts
+      show 10 agent_log
+      return
     fi
+    info "$title, settings of the chart" "$settings"
+    show_hooks lsm:
+
+    for namespace in hwtest-denied hwtest-allowed; do
+      stop_worker open-device
+      rm -rf "${work:?}/$namespace"
+      mkdir -p "$work/$namespace"
+      pod_command=(python3 -u /test/hwtest/programs/opendevice.py "/test/work/$namespace" "${device_files[@]}")
+      start_pod "$namespace" open-device "$worker_image"
+      if wait_until 120 program_ready "$namespace"; then
+        info "$title, $namespace" "$(cat "$work/$namespace/ready")"
+      else
+        show 20 worker_log open-device
+      fi
+    done
+
+    [[ $lsm_mode == enforce ]] && wanted=EPERM || wanted=opened
+    expect "$title, $lsm_mode, open of the devices in the denied namespace" "$(open_results hwtest-denied)" "$wanted"
+    expect "$title, $lsm_mode, open of the devices in the allowed namespace" "$(open_results hwtest-allowed)" opened
+    expect_between "$title, $lsm_mode, kubenpu_access_denied_total of the denied namespace" \
+      "$(wait_value 30 1 1000000 kubenpu_access_denied_total 'namespace="hwtest-denied"' 'pod="open-device"' "mode=\"$lsm_mode\"")" 1 1000000
+    expect "$title, $lsm_mode, kubenpu_access_denied_total of the allowed namespace" \
+      "$(value kubenpu_access_denied_total 'namespace="hwtest-allowed"')" none
+    show_hooks 'lsm: (denied|would deny)'
+    stop_worker open-device
   done
 
-  expect "$title, open of the devices in the denied namespace" "$(open_results hwtest-denied)" EPERM
-  expect "$title, open of the devices in the allowed namespace" "$(open_results hwtest-allowed)" opened
-  expect_between "$title, kubenpu_access_denied_total of the denied namespace" \
-    "$(wait_value 30 1 1000000 kubenpu_access_denied_total 'namespace="hwtest-denied"' 'pod="open-device"' 'mode="enforce"')" 1 1000000
-  expect "$title, kubenpu_access_denied_total of the allowed namespace" \
-    "$(value kubenpu_access_denied_total 'namespace="hwtest-allowed"')" none
-  show_hooks 'lsm: denied'
-
-  stop_worker open-device
   if start_worker worker 180; then
     pass "$title, program in the allowed namespace" works works
   fi
@@ -1098,6 +1115,10 @@ SERVICE
   systemctl enable --quiet "$service"
 }
 
+stopped() {
+  [[ -n $only || $(load gate passed) != passed ]]
+}
+
 run_all() {
   mkdir -p "$root/state" "$work" "$out"
   exec 9> "$root/state/lock"
@@ -1119,10 +1140,10 @@ run_all() {
   if [[ $(load stage) != lsm ]]; then
     say "kubenpu hardware test, $machine${only:+, only $only}, run $run, $(date '+%Y-%m-%d %H:%M:%S %Z')"
     tests 9>&-
-    if [[ -z $only ]] && ! bpf_lsm_active && enable_bpf_lsm; then
+    if ! stopped && ! bpf_lsm_active && enable_bpf_lsm; then
       save reboot needed
     fi
-    if [[ -z $only && $(load reboot) == needed ]]; then
+    if ! stopped && [[ $(load reboot) == needed ]]; then
       summary 'Summary before the reboot'
       save stage lsm
       reboot_machine
@@ -1132,7 +1153,10 @@ run_all() {
     say "The machine is back, $(date '+%H:%M:%S')"
   fi
 
-  [[ -n $only ]] || run_part lsm 1800 'BPF LSM' 9>&-
+  if ! stopped; then
+    ! declare -F after_reboot > /dev/null || run_part after_reboot 1200 'After the reboot' 9>&-
+    run_part lsm 1800 'BPF LSM' 9>&-
+  fi
   summary Summary
   check_report
   systemctl disable --quiet "$service"

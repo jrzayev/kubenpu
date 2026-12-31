@@ -23,6 +23,7 @@ variables=()
 service_environment=()
 project=
 zone=
+region=
 target=
 tunnel=
 problem=
@@ -40,6 +41,7 @@ case $machine in
     directory=amd-mi300x port=18083
     variables=(-var size=gpu-mi325x1-256gb -var region=tor1)
     ;;
+  qualcomm) directory=qualcomm-ai100 port=18084 ;;
   *) directory='' port='' ;;
 esac
 unit=kubenpu-hwtest-$machine
@@ -51,11 +53,12 @@ variable_names() {
 
 usage() {
   cat << USAGE
-usage: hack/hwtest/run.sh tpu|l4|amd [options]
+usage: hack/hwtest/run.sh tpu|l4|amd|qualcomm [options]
 
   --listen ADDRESS    address of the metrics tunnel, default 127.0.0.1, only this computer can read it.
                       Prometheus on another machine needs an address of this computer in your network
-  --port PORT         port of the metrics tunnel, default 18081 for tpu, 18082 for l4, 18083 for amd
+  --port PORT         port of the metrics tunnel, default 18081 for tpu, 18082 for l4, 18083 for amd,
+                      18084 for qualcomm
   --minutes MINUTES   the timer destroys the machine after this time, default 120
   --patience MINUTES  stop waiting when the machine does not answer for this time, default 15
   --output DIRECTORY  directory for the reports, default ~/kubenpu-hwtest
@@ -121,7 +124,8 @@ read_options() {
   done < <(variable_names)
   variables+=("${options[@]}")
 
-  for name in PATH GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CONFIG TF_CLI_CONFIG_FILE TF_DATA_DIR TF_WORKSPACE \
+  for name in PATH GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CONFIG AWS_PROFILE AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE \
+    TF_CLI_CONFIG_FILE TF_DATA_DIR TF_WORKSPACE \
     HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
     [[ -z ${!name:-} ]] || service_environment+=("$name=${!name}")
   done
@@ -152,8 +156,12 @@ gcloud_names() {
   ((code == 0)) && ! grep -qiE 'not (succeed|respond)|unreachable|incomplete' "$results/list.log"
 }
 
+aws_list() {
+  aws ec2 "$1" --region "$region" --filters "${@:4}" --query "$2" --output text | tr '\t' '\n' | sed "/^\(None\)\{0,1\}$/d; s/^/$3 /"
+}
+
 cloud_list() {
-  local token url answer
+  local token url answer name=kubenpu-qualcomm-ai100
 
   case $machine in
     tpu)
@@ -172,6 +180,12 @@ url = \"https://api.digitalocean.com/v2/${url}per_page=200\"") || return 1
         [[ $answer == '{'*'"meta":'*'}' ]] || return 1
         [[ $answer != *'"name":"kubenpu-amd-mi300x"'* ]] || echo "kubenpu-amd-mi300x in ${url%%\?*}"
       done
+      ;;
+    qualcomm)
+      aws_list describe-instances 'Reservations[].Instances[].State.Name' "instance $name" "Name=tag:Name,Values=$name" \
+        Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped &&
+        aws_list describe-key-pairs 'KeyPairs[].KeyName' 'key pair' "Name=key-name,Values=$name" &&
+        aws_list describe-security-groups 'SecurityGroups[].GroupName' 'security group' "Name=group-name,Values=$name"
       ;;
   esac
 }
@@ -197,7 +211,10 @@ check_key() {
 check_laptop() {
   local command commands=(docker git ssh ssh-keygen terraform systemctl systemd-run curl tar gzip sha256sum flock ip ss)
 
-  [[ $machine == amd ]] || commands+=(gcloud)
+  case $machine in
+    tpu | l4) commands+=(gcloud) ;;
+    qualcomm) commands+=(aws) ;;
+  esac
   for command in "${commands[@]}"; do
     command -v "$command" > /dev/null || die "$command is missing"
   done
@@ -219,9 +236,13 @@ check_laptop() {
 
 cloud_values() {
   tf init -input=false -no-color > "$results/init.log" 2>&1 || die "terraform init failed, see $results/init.log"
-  [[ $machine != amd ]] || return 0
-  project=$(terraform_value project) || die 'use --project'
-  zone=$(terraform_value zone) || die 'use --zone'
+  case $machine in
+    tpu | l4)
+      project=$(terraform_value project) || die 'use --project'
+      zone=$(terraform_value zone) || die 'use --zone'
+      ;;
+    qualcomm) region=$(terraform_value region) || die 'use --region' ;;
+  esac
 }
 
 check_cloud() {
@@ -250,9 +271,17 @@ save_image() {
   docker save "$1" | gzip -1 > "$bundle/images/$2.tar.gz"
 }
 
+copy_from_image() {
+  local container
+
+  "${docker_build[@]}" -t "kubenpu-hwtest-$1:hwtest" -f "$source/hack/hwtest/Dockerfile" --target "$1" "$source" &&
+    container=$(docker create --platform linux/amd64 "kubenpu-hwtest-$1:hwtest" none) &&
+    mkdir -p "$3" && docker cp "$container:$2/." "$3" && docker rm "$container" > /dev/null
+}
+
 build_cluster() {
   "${docker_build[@]}" -t kubenpu-hwtest-agent:hwtest "$source" && save_image kubenpu-hwtest-agent:hwtest agent || return 1
-  if [[ $machine != amd ]]; then
+  if [[ $machine == tpu || $machine == l4 ]]; then
     "${docker_build[@]}" -t "kubenpu-hwtest-worker:$machine" -f "$source/hack/hwtest/Dockerfile" --target "$machine" "$source" &&
       save_image "kubenpu-hwtest-worker:$machine" worker || return 1
   fi
@@ -264,16 +293,14 @@ build_cluster() {
 }
 
 build() {
-  local source=$results/source container docker_build=(docker build --platform linux/amd64)
+  local source=$results/source docker_build=(docker build --platform linux/amd64)
 
   bundle=$results/bundle
   mkdir -p "$source" "$bundle/bin" "$bundle/images"
   git -C "$repo" archive HEAD | tar -x -C "$source" || return 1
 
-  "${docker_build[@]}" -t kubenpu-hwtest-binaries:hwtest -f "$source/hack/hwtest/Dockerfile" --target binaries "$source" &&
-    container=$(docker create --platform linux/amd64 kubenpu-hwtest-binaries:hwtest none) &&
-    docker cp "$container:/out/." "$bundle/bin" && docker rm "$container" > /dev/null || return 1
-
+  copy_from_image binaries /out "$bundle/bin" || return 1
+  [[ $machine != qualcomm ]] || copy_from_image model /model "$bundle/model" || return 1
   [[ -n $only ]] || build_cluster || return 1
   chmod 755 "$bundle"/bin/* && cp -R "$source/hack/hwtest" "$bundle/hwtest" &&
     tar -cf "$results/bundle.tar" -C "$bundle" . || return 1
@@ -425,7 +452,7 @@ send_part() {
 }
 
 unpack() {
-  on_machine "cd $remote && rm -rf bin hwtest chart images && tar --no-same-owner -xf bundle-$1 && cat > settings" < "$results/settings" &&
+  on_machine "cd $remote && rm -rf bin hwtest chart images model && tar --no-same-owner -xf bundle-$1 && cat > settings" < "$results/settings" &&
     on_machine "rm -f $remote/bundle-*" < /dev/null
 }
 

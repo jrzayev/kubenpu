@@ -1,7 +1,42 @@
 #!/bin/bash
-shutdown -h +${minutes}
+end=$(date -u -d '+${minutes} minutes' '+%Y-%m-%d %H:%M:%S')
+cat > /etc/systemd/system/self-destruct.service << SERVICE
+[Unit]
+Description=Delete this machine
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/shutdown -h now
+SERVICE
+cat > /etc/systemd/system/self-destruct.timer << TIMER
+[Unit]
+Description=Delete this machine
+
+[Timer]
+OnCalendar=$end UTC
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+TIMER
+systemctl daemon-reload
+systemctl enable --now self-destruct.timer
+
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y linux-firmware bpftrace
-apt-get install -y "linux-modules-extra-$(uname -r)"
+install_packages() {
+  for _ in 1 2 3 4 5; do
+    apt-get -o DPkg::Lock::Timeout=300 update && apt-get -o DPkg::Lock::Timeout=300 install -y "$@" && return
+    sleep 10
+  done
+}
+
+install_packages linux-firmware-qualcomm-misc bpftrace
+if [ "$(printf '%s\n' 6.10 "$(uname -r)" | sort -V | head -n 1)" != 6.10 ]; then
+  install_packages linux-aws
+  reboot
+  exit
+fi
+modinfo qaic > /dev/null 2>&1 || install_packages "linux-modules-extra-$(uname -r)"
+modprobe -r qaic
 modprobe qaic

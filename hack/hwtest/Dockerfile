@@ -20,3 +20,13 @@ FROM python:3.12-slim AS l4
 FROM python:3.12-slim AS tpu
 
 RUN pip install --no-cache-dir 'jax[tpu]==0.12.2'
+
+FROM ghcr.io/quic/cloud_ai_inference_ubuntu24:1.20.2.0 AS compiler
+
+COPY hack/hwtest/compile.py /compile.py
+
+RUN /opt/qeff-env/bin/python3 /compile.py /model
+
+FROM scratch AS model
+
+COPY --from=compiler /model/ /model/
