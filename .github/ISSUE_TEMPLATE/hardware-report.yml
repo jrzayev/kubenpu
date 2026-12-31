@@ -7,8 +7,8 @@ body:
     attributes:
       value: |
         Thanks for testing KubeNPU on your hardware. Reports for devices marked
-        untested in the README are the most useful: Intel Xe, Intel Gaudi, AMD
-        GPUs, AMD Ryzen AI and Qualcomm Cloud AI 100.
+        untested in the README are the most useful: Intel Gaudi, AMD Ryzen AI,
+        Qualcomm Cloud AI 100, and AMD GPUs with Vulkan or VA-API.
 
         You do not need a Kubernetes cluster. Build `kubenpuctl` with
         `make build-kubenpuctl` and run the two commands below on the machine

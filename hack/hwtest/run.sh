@@ -13,7 +13,7 @@ k3s_sum=ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107
 helm_url=https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz
 helm_sum=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 
-listen=192.168.2.222
+listen=127.0.0.1
 minutes=120
 patience=15
 output=$HOME/kubenpu-hwtest
@@ -53,7 +53,8 @@ usage() {
   cat << USAGE
 usage: hack/hwtest/run.sh tpu|l4|amd [options]
 
-  --listen ADDRESS    address of the metrics tunnel, default 192.168.2.222
+  --listen ADDRESS    address of the metrics tunnel, default 127.0.0.1, only this computer can read it.
+                      Prometheus on another machine needs an address of this computer in your network
   --port PORT         port of the metrics tunnel, default 18081 for tpu, 18082 for l4, 18083 for amd
   --minutes MINUTES   the timer destroys the machine after this time, default 120
   --patience MINUTES  stop waiting when the machine does not answer for this time, default 15

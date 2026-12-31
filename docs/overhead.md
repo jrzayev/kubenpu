@@ -19,7 +19,8 @@ What the agent costs, and what happens when there are too many calls.
 | AMD MI325X | two PyTorch programs | 0.12 | 35.9 MiB |
 
 These programs start most of their work without a driver call, so there is little to
-count. In another test with one LLM the agent used 1.5% of one core.
+count. On Intel devices work starts with a driver call: with one LLM on an Intel Core
+Ultra 7 265 (k3s, Debian 13, Linux 6.12) the agent used 1.5% of one core.
 
 ![CPU and memory of the agent on the NVIDIA L4](images/agent-cost.png)
 
@@ -30,11 +31,11 @@ The agent on the L4 during these 10 minutes: 0.28% of one core on average, at mo
 
 Time that the eBPF programs add:
 
-| event | cost |
-|-------|------|
-| call through `drm_ioctl` | about 1.3 us |
-| open of a file, with the [LSM mode](access-control.md) | about 30 ns |
-| interrupt of a VFIO device | about 28 ns |
+| event | cost | measured on |
+|-------|------|-------------|
+| call through `drm_ioctl` | about 1.3 us | Core Ultra 7 265, Linux 6.12 |
+| open of a file, with the [LSM mode](access-control.md) | about 30 ns | Core Ultra 7 265, Linux 6.12 |
+| interrupt of a VFIO device | about 28 ns | a VM |
 
 For NVIDIA the kind of hook matters. Measured on an L4 with nvdriver, because its
 module can be traced in all three ways. Time of one allocation call, median of 20000
@@ -53,12 +54,12 @@ A CUDA program makes few such calls: 1 for 173992 launches.
 
 ## Many calls
 
-A test program called `drm_ioctl` in a loop:
+10 pods on the same Core Ultra 7 265 called `drm_ioctl` in a loop:
 
 | calls per second | lost | CPU of the agent | memory |
 |------------------|------|------------------|--------|
 | 1 million | none | 64% of one core | 30 MiB |
-| 5.5 million | 29% | | |
+| 5.5 million | 29% | 206% of one core | 30 MiB |
 
 Lost calls are not silent. The agent counts them in
 [`kubenpu_events_dropped_total`](metrics.md#lost-events).

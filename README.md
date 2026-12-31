@@ -12,9 +12,9 @@ Prometheus. Applications, images and drivers stay as they are.
 
 ![Overview dashboard with two pods on two Intel GPUs](docs/images/overview.png)
 
-Two pods on two Intel GPUs: a video encoder and an LLM. The encoder sends 90 small
-jobs per second, the LLM only about 18, but the LLM almost always has a job on its GPU
-(0.97 jobs in flight).
+Three devices: two Intel GPUs, used by a video encoder and an LLM, and an NPU that was
+idle. The encoder sends 90 small jobs per second, the LLM only about 18, but the LLM
+almost always has a job on its GPU (0.97 jobs in flight).
 
 It answers questions like these:
 
@@ -44,6 +44,7 @@ Some nodes need more:
 | node | add |
 |------|-----|
 | k3s | `--set config.criSocketPath=/run/k3s/containerd/containerd.sock` |
+| `drm` is a module, [`kubenpuctl check`](docs/kubenpuctl.md#check) says so (Debian, Proxmox, Ubuntu 26.04) | `--set sysAdmin=true` |
 | NPU in `/dev/accel` | `--set mountAccel=true` |
 | Google TPU | `--set sysAdmin=true --set hostPID=true` |
 | no `/dev/dri` | `--set mountDri=false` |
@@ -158,9 +159,10 @@ have the BPF LSM active: [docs/access-control.md](docs/access-control.md).
 
 - With real workloads on an L4, an MI325X and a TPU v5e the agent used 0.08% to 0.28%
   of one CPU core and at most 49 MiB of memory.
-- In another test with one LLM it used 1.5% of one core.
-- At 1 million calls per second it used 64% of one core and lost nothing. At 5.5
-  million calls per second 29% were lost, and all of them were counted as lost.
+- With one LLM on an Intel Core Ultra 7 265 it used 1.5% of one core.
+- Load test with 10 pods on the same Intel machine: at 1 million calls per second it used
+  64% of one core and lost nothing. At 5.5 million calls per second it used 206%, and 29%
+  of the calls were lost. All of them were counted as lost.
 
 Cost of one call and a 2 hour test: [docs/overhead.md](docs/overhead.md).
 

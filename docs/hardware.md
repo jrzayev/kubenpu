@@ -15,7 +15,7 @@ workload on the real device. The tests for the L4, the MI325X and the TPU are sc
 | [AMD GPU, ROCm](#amd-gpu-rocm) | `amdgpu`, `/dev/kfd` | tested |
 | [AMD GPU, Vulkan and VA-API](#amd-gpu-vulkan-and-va-api) | `amdgpu`, `/dev/dri` | untested on real hardware |
 | [Google TPU](#google-tpu) | `vfio-pci` | tested |
-| [Other VFIO devices](#other-vfio-devices) | `vfio-pci` | tested only with emulated devices |
+| [Other VFIO devices](#other-vfio-devices) | `vfio-pci` | tested |
 | [Qualcomm Cloud AI 100](#other-npus) | `qaic` | untested on real hardware |
 | [Intel Gaudi](#other-npus) | `habanalabs` | untested on real hardware |
 | [AMD Ryzen AI NPU](#other-npus) | `amdxdna` | untested on real hardware |
@@ -35,8 +35,8 @@ Finished jobs and the time from submit to finish.
 
 | device | system | workload | result |
 |--------|--------|----------|--------|
-| UHD 620, `8086:5917` | Linux 7.0, k3s, and kubeadm v1.37 with the cgroupfs driver | `ffmpeg`, `h264_vaapi` | 2637 submits = 2637 jobs |
-| Arrow Lake iGPU, `8086:7d67` | k3s | LLM in OpenVINO Model Server | 828 submits = 828 jobs |
+| UHD 620, `8086:5917` | Linux 7.0, Ubuntu 26.04, kubeadm v1.37.1 | `ffmpeg`, `h264_vaapi` | 2637 submits = 2637 jobs |
+| Arrow Lake iGPU, `8086:7d67` | Linux 6.12, Debian 13, k3s | LLM in OpenVINO Model Server | 828 submits = 828 jobs |
 
 **Limits.** A job ends when the driver signals its fence. If nothing waits for the
 job, this can be later than the GPU finished.
@@ -271,8 +271,17 @@ helm upgrade --install kubenpu oci://ghcr.io/jrzayev/charts/kubenpu \
   --set config.vfioPciIds=8086:10c9
 ```
 
-The metrics are the same as for a TPU, with `vendor="vfio"`. Tested only with the
-emulated devices `edu` and `igb` of QEMU.
+The metrics are the same as for a TPU, with `vendor="vfio"`.
+
+Tested in host mode on Proxmox, Linux 7.0, with a real Intel UHD 620, `8086:5917`, that
+was passed to a VM. `ffmpeg` ran in the VM:
+
+| | result |
+|---|---|
+| interrupts | 9016 in the VM, on the host and in KubeNPU |
+| DMA memory | 3510824960 bytes in KubeNPU and in `bpftrace` |
+
+It was also tested with the emulated devices `edu` and `igb` of QEMU.
 
 ## Other NPUs
 

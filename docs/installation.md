@@ -29,7 +29,13 @@ privileged. Some hardware needs more:
 |----------|-------------|
 | Intel GPU, NVIDIA GPU, AMD GPU | none |
 | Intel NPU, Qualcomm Cloud AI 100, Intel Gaudi, AMD Ryzen AI NPU | `mountAccel=true` |
+| Intel GPU, AMD GPU and all NPUs, when `drm` is a kernel module | `sysAdmin=true` too |
 | Google TPU and other VFIO devices | `sysAdmin=true`, `hostPID=true` |
+
+`drm` is a kernel module for example on Debian, Proxmox and Ubuntu 26.04.
+[`kubenpuctl check`](kubenpuctl.md#check) then says `drm_ioctl found in drm module BTF`,
+and without `sysAdmin=true` the agent stops with an error. An NVIDIA GPU alone does not
+need it, but a second graphics chip in `/dev/dri` does.
 
 What the values do:
 
@@ -38,10 +44,8 @@ What the values do:
 - `mountDri=false` is for nodes without `/dev/dri`. It is mounted by default, and the
   pod does not start when it is missing.
 - `sysAdmin=true` adds the capability `SYS_ADMIN`. The kernel asks for it to attach
-  fentry to a kernel module. VFIO is usually a module. `drm` is built in on many
-  systems. When it is not, `kubenpuctl check` says `drm_ioctl found in drm module BTF`,
-  and then Intel devices need this value too. With nvdriver it changes kprobe to
-  fentry.
+  fentry to a kernel module. VFIO is usually a module. With nvdriver it changes kprobe
+  to fentry.
 - `hostPID=true` lets the agent see which processes had a device open before it
   started. This matters after every restart or update of the agent:
 
@@ -174,8 +178,10 @@ docker run --rm --name kubenpu \
   ghcr.io/jrzayev/kubenpu:latest -mode=host
 ```
 
-Add `-v /dev/accel:/dev/accel:ro` for NPUs and `--cap-add SYS_ADMIN` for VFIO
-devices. Leave out `/dev/dri` when the machine does not have it.
+- NPU: add `-v /dev/accel:/dev/accel:ro`.
+- VFIO device, or Intel GPU, AMD GPU or NPU when `drm` is a kernel module: add
+  `--cap-add SYS_ADMIN`, see [Rights](#rights).
+- No `/dev/dri` on the machine: leave out `-v /dev/dri:/dev/dri:ro`.
 
 ## Settings
 

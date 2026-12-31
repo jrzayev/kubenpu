@@ -23,7 +23,9 @@ sudo systemd-run --unit=kubenpu \
   /usr/local/bin/kubenpu-agent-linux-amd64
 ```
 
-A TPU or another VFIO device needs `CAP_SYS_ADMIN` too.
+Add `CAP_SYS_ADMIN` to the list of capabilities for a TPU or another VFIO device, and for
+an Intel GPU, AMD GPU or NPU when `drm` is a kernel module (Debian, Proxmox, Ubuntu
+26.04), see [Rights](installation.md#rights).
 
 ## Names
 
