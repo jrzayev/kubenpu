@@ -1,6 +1,6 @@
 apiVersion: v2
 name: kubenpu
-description: Per-pod visibility into GPU and NPU usage on Kubernetes, built with eBPF
+description: Per-pod visibility into GPU, NPU and TPU usage on Kubernetes, built with eBPF
 type: application
 version: 0.2.0
 appVersion: "0.2.0"
@@ -10,9 +10,14 @@ sources:
   - https://github.com/jrzayev/kubenpu
 keywords:
   - ebpf
-  - npu
   - gpu
+  - npu
+  - tpu
+  - nvidia
+  - amd
+  - intel
   - accelerator
+  - monitoring
   - observability
   - prometheus
 maintainers:

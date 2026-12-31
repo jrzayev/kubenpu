@@ -1,0 +1,108 @@
+# Overhead
+
+What the agent costs, and what happens when there are too many calls.
+
+- [With a real workload](#with-a-real-workload)
+- [One call](#one-call)
+- [Many calls](#many-calls)
+- [Two hours with stub drivers](#two-hours-with-stub-drivers)
+- [Measure it yourself](#measure-it-yourself)
+
+## With a real workload
+
+10 minutes on each machine, in k3s:
+
+| device | workload | CPU, % of one core | highest memory |
+|--------|----------|--------------------|----------------|
+| Google TPU v5e | JAX, 60137 jobs | 0.08 | 48.6 MiB |
+| NVIDIA L4 | ollama, and a program that allocates and frees | 0.28 | 32.9 MiB |
+| AMD MI325X | two PyTorch programs | 0.12 | 35.9 MiB |
+
+These programs start most of their work without a driver call, so there is little to
+count. In another test with one LLM the agent used 1.5% of one core.
+
+![CPU and memory of the agent on the NVIDIA L4](images/agent-cost.png)
+
+The agent on the L4 during these 10 minutes: 0.28% of one core on average, at most
+0.53%, and memory between 27 and 33 MiB.
+
+## One call
+
+Time that the eBPF programs add:
+
+| event | cost |
+|-------|------|
+| call through `drm_ioctl` | about 1.3 us |
+| open of a file, with the [LSM mode](access-control.md) | about 30 ns |
+| interrupt of a VFIO device | about 28 ns |
+
+For NVIDIA the kind of hook matters. Measured on an L4 with nvdriver, because its
+module can be traced in all three ways. Time of one allocation call, median of 20000
+calls:
+
+| hook | time | added |
+|------|------|-------|
+| none | 2121 ns | |
+| fentry and fexit, small test program | 2184 ns | 63 ns |
+| tracepoint, small test program | 2203 ns | 82 ns |
+| kprobe and kretprobe, small test program | 2585 ns | 464 ns |
+| the agent with fentry | 4233 ns | 2.1 us |
+| the agent with kprobe | 4724 ns | 2.6 us |
+
+A CUDA program makes few such calls: 1 for 173992 launches.
+
+## Many calls
+
+A test program called `drm_ioctl` in a loop:
+
+| calls per second | lost | CPU of the agent | memory |
+|------------------|------|------------------|--------|
+| 1 million | none | 64% of one core | 30 MiB |
+| 5.5 million | 29% | | |
+
+Lost calls are not silent. The agent counts them in
+[`kubenpu_events_dropped_total`](metrics.md#lost-events).
+
+## Two hours with stub drivers
+
+This test had **no real GPU**. Stub drivers have the function names of the real ones
+and answer the calls. So programs could start, stop and be killed all the time, and
+the drivers were loaded again 11 times. Two arm64 VMs, Linux 6.8, commit `aecc90f`. The
+agent was restarted after one hour, so there are two values for some rows:
+
+| | host mode | k3s with access control |
+|---|---|---|
+| programs | 10,321 | 5,637 |
+| calls made | 51,350,555 | 63,938,424 |
+| calls, jobs and interrupt counters that were not counted | 239 | 758 |
+| lost events that the agent reported | 246 | 759 |
+| denied opens, made and counted | | 42,138 and 42,138 |
+| forbidden opens that worked | | 4 |
+| CPU, % of one core, average | 42.5 and 41.6 | 26.9 and 27.6 |
+| Go heap, begin → end of the hour | 3.45 → 3.48 and 3.44 → 3.42 MiB | 3.81 → 3.86 and 3.82 → 3.90 MiB |
+| resident memory, begin → end of the hour | 33.9 → 32.6 and 33.0 → 36.7 MiB | 34.1 → 34.1 and 37.7 → 36.6 MiB |
+| highest resident memory | 62.0 MiB | 68.3 MiB |
+| most time series at once | 21,447 | 11,734 |
+| slowest scrape | 45 ms | 48 ms |
+
+- The agent reported at least as many lost events as were really missing, so no loss
+  was silent.
+- In host mode most of the missing data were interrupts of programs that ended within 3
+  seconds. In k3s they were calls in the first 65 seconds after a driver was loaded
+  again. Later commits made this time shorter for the AMD driver.
+- The 4 forbidden opens that worked were all in the gap after a driver was loaded again,
+  see [limits](access-control.md#limits).
+- The Go heap stayed the same within 0.1 MiB. It is measured after a garbage collection.
+  "Begin" are minutes 10 to 20 after the start of the agent, "end" the last 10 minutes.
+
+## Measure it yourself
+
+[`hack/ioctlstorm`](../hack/ioctlstorm) makes many calls on an Intel or AMD GPU.
+`measure.sh` compares two scrapes and prints the counted and lost calls, and the CPU
+and memory of the agent:
+
+```bash
+hack/ioctlstorm/measure.sh http://localhost:8080 30
+```
+
+The Agent dashboard shows the same all the time.

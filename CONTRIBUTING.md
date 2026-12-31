@@ -131,6 +131,13 @@ make generate
 Commit the `.go` and `.o` files of the program that you changed. Another version
 of clang can also change the other `.o` files, leave those out.
 
+`bpf/vmlinux.h` works on every kernel with BTF, because the programs find the offsets
+of fields when they are loaded. To make it from your own kernel:
+
+```shell
+bpftool btf dump file /sys/kernel/btf/vmlinux format c > bpf/vmlinux.h
+```
+
 ## New hardware
 
 A driver that goes through `drm_ioctl` needs only a new package:
@@ -159,7 +166,7 @@ If you only want to report that a device works or not, use the
 - One topic per pull request, with a test for each change of behavior.
 - The checks above pass.
 - A new option works in Helm, Kustomize and Tanka, and `hack/manifests/check.sh`
-  covers it.
+  covers it. It is in `docs/installation.md`, a new metric is in `docs/metrics.md`.
 - Say on which kernel and hardware you tested it. Call hardware tested only after
   a run on the real device.
 - No secrets, host names or serial numbers in code, logs and screenshots.

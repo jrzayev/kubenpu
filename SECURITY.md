@@ -26,12 +26,13 @@ The option names in the table are Helm values.
 | CRI socket | find the pod and the container of a process | on |
 | `/sys`, cgroups, `/dev/dri` | find devices and pods, mounted read-only | on |
 | `/dev/accel` | find NPUs, mounted read-only | off, `mountAccel` |
-| `SYS_ADMIN` | attach to functions of a kernel module, needed when `drm` or `vfio` is a module | off, `sysAdmin` |
+| `SYS_ADMIN` | attach fentry to functions of a kernel module, needed for VFIO devices and when `drm` is a module | off, `sysAdmin` |
 | host PID namespace | find processes that opened a device before the agent started | off, `hostPID` |
 | no AppArmor profile | the LSM mode reads `/sys/kernel/security/lsm`, the default profile blocks it | only with `config.lsm` |
+| privileged | read the number of compute units of AMD GPUs, nothing else needs it | off, `securityContext` |
 
-- `SYS_ADMIN` is close to full root on the node. Turn it on only when
-  `kubenpuctl check` shows that the node needs it.
+- `SYS_ADMIN` is close to full root on the node. Turn it on only when the hardware
+  needs it, see [docs/installation.md](docs/installation.md#rights).
 - The CRI socket controls all containers of the node. The agent sends only read
   requests, but whoever controls the agent can use the socket too. A read-only
   mount does not change that.
@@ -48,13 +49,7 @@ mode, `KUBENPU_HOST=127.0.0.1` keeps it local.
 
 ## Limits of the LSM mode
 
-With `config.lsm=enforce` the agent stops pods from opening device files. It is
-an extra barrier, not a sandbox:
-
-- It protects only while the agent runs. Before the agent starts, during a
-  restart or an update, and after a crash, every pod can open the devices.
-- It checks a file only when it is opened. A file that is already open stays
-  usable.
-- Processes outside of pods are always allowed. A privileged pod can move itself
-  out of its pod cgroup, and is then allowed too.
-- `config.lsm=audit` only reports, it stops nothing.
+With `config.lsm=enforce` the agent stops pods from opening device files. It is an
+extra barrier, not a sandbox. It works only while the agent runs, and a privileged pod
+can get around it. Read the
+[list of limits](docs/access-control.md#limits) before you rely on it.
