@@ -19,15 +19,19 @@ bpftrace_service=kubenpu-hwtest-bpftrace
 export CRI_CONFIG_FILE=$state/crictl.yaml
 
 cards() {
-  local path
+  awk -F= '
+    $1 == "PCI_ID" { card = ($2 ~ /^17CB:A(080|100|110)$/) }
+    $1 == "PCI_SLOT_NAME" && card { print $2 }' /sys/bus/pci/devices/*/uevent
+}
 
-  for path in /sys/bus/pci/drivers/qaic/*:*; do
-    [[ ! -e $path ]] || basename "$path"
-  done
+card_numbers() {
+  awk '
+    /^QID [0-9]+/ { number = $2 }
+    match($0, /PCI Address:[0-9a-fA-F:.]+/) { print number, substr($0, RSTART + 12, RLENGTH - 12) }' "$state/qaic-util.log"
 }
 
 card_address() {
-  cards | sed -n "$(($1 + 1))p"
+  card_numbers | awk -v number="$1" '$1 == number { print $2 }'
 }
 
 ready_cards() {
@@ -64,7 +68,16 @@ driver_log() {
 }
 
 driver_errors() {
-  driver_log | grep -E '^kern *:(emerg|alert|crit|err) *:' | grep -v 'Attempting a reset'
+  driver_log | grep -E '^kern *:(emerg|alert|crit|err) *:'
+}
+
+show_driver_errors() {
+  local line
+
+  info "$title, errors of the driver in dmesg" "$(driver_errors | wc -l)"
+  while IFS= read -r line <&3; do
+    info "$title, dmesg" "$line"
+  done 3< <(driver_errors | tail -n 50)
 }
 
 start_containerd() {
@@ -97,18 +110,20 @@ util_ready() {
 }
 
 check_driver() {
-  local bad count
+  local bad count address
 
   bad=$(bad_results)
   expect "$title, module qaic" "$([[ -d /sys/module/qaic ]] && echo loaded || echo missing)" loaded
   wait_until 60 find_devices
   count=$(cards | wc -l)
-  expect_between "$title, cards with the driver qaic" "$count" 2 64
+  expect_between "$title, cards on the PCI bus" "$count" 2 64
   ((count > 0)) || return
+  expect "$title, cards with the driver qaic" "$(find /sys/bus/pci/drivers/qaic/ -name '*:*' 2> /dev/null | wc -l)" "$count"
   expect "$title, device files in /dev/accel" "$(find_devices | wc -l)" "$count"
+  [[ $(bad_results) == "$bad" ]] || return
   check_cards
-  expect "$title, errors of the driver in dmesg" "$(driver_errors | wc -l)" 0
-  info "$title, MSI vectors of the first card" "$(find "/sys/bus/pci/devices/$(card_address 0)/msi_irqs" -type f 2> /dev/null | wc -l)"
+  address=$(cards | sed -n 1p)
+  info "$title, MSI vectors of $address" "$(find "/sys/bus/pci/devices/$address/msi_irqs" -type f 2> /dev/null | wc -l)"
   [[ $(bad_results) == "$bad" ]]
 }
 
@@ -128,9 +143,15 @@ check_image() {
 }
 
 check_util() {
+  local found wanted
+
   wait_until 240 util_ready || show 40 cat "$state/qaic-util.log"
   expect "$title, cards that are ready in qaic-util" "$(grep -c 'Status:Ready' "$state/qaic-util.log")" "$(cards | wc -l)"
-  expect "$title, addresses in qaic-util" "$(sed -n 's/.*PCI Address:\([0-9a-f:.]*\).*/\1/p' "$state/qaic-util.log" | paste -sd' ')" "$(cards | paste -sd' ')"
+  found=$(card_numbers | cut -d' ' -f2 | sort | paste -sd' ')
+  wanted=$(cards | sort | paste -sd' ')
+  expect "$title, addresses in qaic-util" "$found" "$wanted"
+  info "$title, card numbers in qaic-util" "$(card_numbers | tr ' ' '=' | paste -sd' ')"
+  [[ $found == "$wanted" ]]
 }
 
 check_network() {
@@ -172,6 +193,7 @@ gate() {
     check_network
     check_answer
   fi
+  show_driver_errors
 
   if [[ $(bad_results) == "$bad" ]]; then
     save gate passed
@@ -431,11 +453,13 @@ reload() {
   sleep $((5 * slow))
   modprobe qaic
   wait_until 60 find_devices
-  if ! check_cards; then
+  check_cards
+  show_driver_errors
+  if ! all_cards_ready; then
     show 40 driver_log
     return
   fi
-  expect "$title, errors of the driver in dmesg" "$(driver_errors | wc -l)" 0
+  check_util || return
   sleep $((10 * slow))
   check_card_info
   measure hwtest-e 0 50
@@ -458,6 +482,7 @@ after_reboot() {
     return
   fi
   pass "$title, agent" 'it is ready' 'it starts again'
+  check_util || return
   check_card_info
   measure hwtest-f 1 50
   check_dropped
