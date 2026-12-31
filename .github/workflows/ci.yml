@@ -75,7 +75,7 @@ jobs:
           version=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+$' hack/golangci-lint/Dockerfile)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ steps.golangci-lint.outputs.version }}
           install-mode: goinstall
