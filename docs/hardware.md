@@ -2,8 +2,8 @@
 
 What KubeNPU sees depends on the driver. This page says for each driver how it is
 traced, what is visible, what is not, and what was tested. "Tested" means a real
-workload on the real device. The tests for the L4, the MI325X and the TPU are scripts in
-[`hack/hwtest`](../hack/hwtest).
+workload on the real device. The tests for the L4, the MI325X, the TPU and the
+Cloud AI 100 are scripts in [`hack/hwtest`](../hack/hwtest).
 
 | hardware | driver | status |
 |----------|--------|--------|
@@ -16,7 +16,7 @@ workload on the real device. The tests for the L4, the MI325X and the TPU are sc
 | [AMD GPU, Vulkan and VA-API](#amd-gpu-vulkan-and-va-api) | `amdgpu`, `/dev/dri` | untested on real hardware |
 | [Google TPU](#google-tpu) | `vfio-pci` | tested |
 | [Other VFIO devices](#other-vfio-devices) | `vfio-pci` | tested |
-| [Qualcomm Cloud AI 100](#other-npus) | `qaic` | untested on real hardware |
+| [Qualcomm Cloud AI 100](#qualcomm-cloud-ai-100) | `qaic` | tested |
 | [Intel Gaudi](#other-npus) | `habanalabs` | untested on real hardware |
 | [AMD Ryzen AI NPU](#other-npus) | `amdxdna` | untested on real hardware |
 
@@ -283,14 +283,58 @@ was passed to a VM. `ffmpeg` ran in the VM:
 
 It was also tested with the emulated devices `edu` and `igb` of QEMU.
 
+## Qualcomm Cloud AI 100
+
+**How.** The same two programs on `drm_ioctl` as for Intel GPUs.
+
+**Visible.** Submit, alloc and wait calls with time, errors and requested bytes.
+
+**Not visible.** Jobs and job time, card memory in use, utilization.
+
+Tested on AWS dl2q.24xlarge with 8 AI 100 Standard cards, `17CB:A100`, upstream driver
+`qaic`, Linux 7.0, Ubuntu 24.04, in k3s v1.37.4 and in host mode. The workload was
+SmolLM2-135M-Instruct with the SDK image `cloud_ai_inference_ubuntu22:1.19.6.0`. 8 pods
+ran for 10 minutes, one card for each pod. `bpftrace` counted the same calls at the same
+time:
+
+| | KubeNPU and bpftrace |
+|---|---|
+| submits on cards 0 to 7 | 3615, 6627, 9639, 12651, 15663, 18674, 21687, 24699 |
+| submits on all cards | 113255 |
+| allocs of each pod | 123 |
+| requested bytes of each pod | 6095640 |
+
+The pods made 113255 inferences, so one inference was one submit. There were as many waits
+as submits, and no event was lost. The numbers were right again after a restart of the
+agent, a reload of the driver and a reboot.
+
+The agent ran with `CAP_BPF` and `CAP_PERFMON` in host mode and with `mountAccel=true` in
+k3s. It did not need `sysAdmin=true`, because this kernel has `drm_ioctl` in the BTF of
+vmlinux.
+
+![Submits of 8 pods on 8 Qualcomm Cloud AI 100 cards](images/qualcomm-calls.png)
+
+The 8 pods during these 10 minutes. Each pod has its own card and its own load, from
+`smollm-0` at the bottom to `smollm-7` at the top.
+
+**Limits.**
+
+- It was tested with one model and with one pod on each card.
+- The requested bytes are buffers that carry data to the card and back. The memory of the
+  model on the card is not in them.
+
+**Firmware on AWS DL2q.** With the public firmware 1.20.2.7 from the Ubuntu package none
+of the 8 cards started. With the firmware 1.19.6.0 from the AWS image for these cards all
+8 started, so use that one. In the AWS image `fw5.bin` is signed with a key of AWS, in the
+public firmware with a test key of Qualcomm.
+
 ## Other NPUs
 
-Qualcomm Cloud AI 100, Intel Gaudi and AMD Ryzen AI NPUs go through `drm_ioctl`. The
-code for them is there and has unit tests, but it never ran on the real devices.
+Intel Gaudi and AMD Ryzen AI NPUs go through `drm_ioctl`. The code for them is there and
+has unit tests, but it never ran on the real devices.
 
 | vendor | submit | alloc | wait |
 |--------|--------|-------|------|
-| `qaic` | yes | yes | yes |
 | `habanalabs` | yes | no | yes |
 | `amdxdna` | yes | yes | yes |
 

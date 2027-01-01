@@ -17,10 +17,13 @@ What the agent costs, and what happens when there are too many calls.
 | Google TPU v5e | JAX, 60137 jobs | 0.08 | 48.6 MiB |
 | NVIDIA L4 | ollama, and a program that allocates and frees | 0.28 | 32.9 MiB |
 | AMD MI325X | two PyTorch programs | 0.12 | 35.9 MiB |
+| 8 Qualcomm Cloud AI 100 | 8 pods with SmolLM2, 113255 inferences | 8.74 | 25.9 MiB |
 
-These programs start most of their work without a driver call, so there is little to
-count. On Intel devices work starts with a driver call: with one LLM on an Intel Core
-Ultra 7 265 (k3s, Debian 13, Linux 6.12) the agent used 1.5% of one core.
+On the TPU, the L4 and the MI325X the programs start most of their work without a driver
+call, so there is little to count. On Qualcomm and Intel devices work starts with a driver
+call. In the Qualcomm run the agent counted one submit and one wait for each inference.
+With one LLM on an Intel Core Ultra 7 265 (k3s, Debian 13, Linux 6.12) it used 1.5% of one
+core.
 
 ![CPU and memory of the agent on the NVIDIA L4](images/agent-cost.png)
 

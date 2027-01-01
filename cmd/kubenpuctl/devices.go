@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -53,6 +54,12 @@ func discoverDevices() ([]discovery.Device, error) {
 	return discovery.Discover(discoveryPaths, vfioPciIDs)
 }
 
+func sortedDevices(devices []discovery.Device) []discovery.Device {
+	return slices.SortedFunc(slices.Values(devices), func(a, b discovery.Device) int {
+		return strings.Compare(a.PciAddress, b.PciAddress)
+	})
+}
+
 func formatNodes(nodes []discovery.Node) string {
 	if len(nodes) == 0 {
 		return "-"
@@ -94,7 +101,7 @@ func printDevices(out io.Writer, devices []discovery.Device, hooks map[string]st
 	}
 	_, _ = fmt.Fprintln(w, header)
 
-	for _, device := range devices {
+	for _, device := range sortedDevices(devices) {
 		vendorName := "-"
 		if vendor := hw.GetVendor(device); vendor != nil {
 			vendorName = vendor.Name()

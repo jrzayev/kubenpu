@@ -99,6 +99,37 @@ func TestPrintDevices(t *testing.T) {
 	}
 }
 
+func TestDevicesAndCheckOrder(t *testing.T) {
+	devices := []discovery.Device{
+		{DriverName: "amdgpu", PciAddress: "kfd"},
+		{DriverName: "qaic", PciAddress: "0000:00:1f.0"},
+		{DriverName: "qaic", PciAddress: "0000:00:18.0"},
+		{DriverName: "nvidia", PciAddress: "0000:65:00.0"},
+		{DriverName: "qaic", PciAddress: "0000:00:1a.0"},
+		{DriverName: "i915", PciAddress: "0000:00:02.0"},
+	}
+	want := []string{"0000:00:02.0", "0000:00:18.0", "0000:00:1a.0", "0000:00:1f.0", "0000:65:00.0", "kfd"}
+
+	var out strings.Builder
+	printDevices(&out, devices, nil)
+
+	var printed []string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n")[1:] {
+		printed = append(printed, strings.Fields(line)[2])
+	}
+	if !slices.Equal(printed, want) {
+		t.Errorf("printDevices() order = %v, want %v", printed, want)
+	}
+
+	var checked []string
+	for _, check := range checkDevices(devices, testPaths()) {
+		checked = append(checked, check.Address)
+	}
+	if !slices.Equal(checked, want) {
+		t.Errorf("checkDevices() order = %v, want %v", checked, want)
+	}
+}
+
 func TestDiscoverDevicesInvalidPciIDs(t *testing.T) {
 	t.Setenv("KUBENPU_VFIO_PCI_IDS", "8086:5917,intel")
 

@@ -713,8 +713,12 @@ destroy() {
   say 'Everything is destroyed, nothing is left, the timer is stopped'
 }
 
+report_lines() {
+  grep "^$1  " "$report" | grep -vxE "$1  [0-9]+"
+}
+
 finish() {
-  local code=0
+  local passed code=0
 
   if [[ $connected == yes ]]; then
     fetch
@@ -727,9 +731,9 @@ finish() {
   fi
   if [[ -s $report ]]; then
     say "Report: $report"
-    grep -c '^PASS' "$report" | sed 's/^/PASS  /'
-    grep '^FAIL' "$report" | sort -u
-    ! grep -q '^FAIL' "$report" || code=1
+    passed=$(sed -n '/^== Summary, /,$ s/^PASS  \([0-9]*\)$/\1/p' "$report" | tail -n 1)
+    echo "PASS  ${passed:-$(report_lines PASS | wc -l)}"
+    ! report_lines FAIL | sort -u || code=1
   fi
 
   destroy || code=1

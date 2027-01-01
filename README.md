@@ -83,8 +83,9 @@ More in [docs/host-mode.md](docs/host-mode.md).
 | Intel GPU, `i915` | jobs, job time, driver calls | UHD 620, Arrow Lake | 2637 submits, 2637 jobs |
 | Intel GPU, `xe` | driver calls, requested memory | Arrow Lake | same counts as `bpftrace` |
 | Intel NPU | jobs, job time, driver calls | Arrow Lake | 3800 submits, 3800 jobs |
+| Qualcomm Cloud AI 100 | driver calls, requested memory | AI 100 Standard | 113255 inferences, 113255 submits |
 | AMD GPU with Vulkan or VA-API | driver calls, requested memory | untested on real hardware | |
-| Qualcomm Cloud AI 100, Intel Gaudi, AMD Ryzen AI NPU | driver calls | untested on real hardware | |
+| Intel Gaudi, AMD Ryzen AI NPU | driver calls | untested on real hardware | |
 
 Some drivers also report numbers for the whole device, for example busy time and
 memory of an Intel NPU. Drivers, kernels, workloads and what is not visible:
@@ -207,7 +208,6 @@ Does it work on your device? Please send a
    [pull request](https://github.com/nvdriver/nvdriver/pull/3758) is open and waits for the authors of nvdriver.
 2. NVIDIA without kprobe: tracepoints in the official open driver, and a setting with
    the values `auto`, `tracepoint`, `fentry` and `kprobe`. kprobe stays.
-3. Qualcomm Cloud AI 100 on real hardware.
 
 ## License
 

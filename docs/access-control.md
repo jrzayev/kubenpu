@@ -97,6 +97,7 @@ namespace and worked in the allowed one:
 | AMD MI325X | `/dev/kfd` and the render nodes in `/dev/dri` |
 | Google TPU v5e | `/dev/vfio/0` |
 | Intel Arrow Lake iGPU | its files in `/dev/dri` |
+| Qualcomm Cloud AI 100, 8 cards | all 8 files `/dev/accel/accel*` |
 
 On an Intel Arrow Lake NPU we have only the result of the forbidden namespace: the open
 was denied.

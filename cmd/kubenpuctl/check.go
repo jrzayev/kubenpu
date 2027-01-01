@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -433,7 +432,7 @@ func expectedMajor(nodePath string, paths discovery.Paths) (uint32, bool) {
 func checkDevices(devices []discovery.Device, paths discovery.Paths) []deviceCheck {
 	checks := make([]deviceCheck, 0, len(devices))
 
-	for _, d := range devices {
+	for _, d := range sortedDevices(devices) {
 		c := deviceCheck{
 			Driver:  d.DriverName,
 			Vendor:  "-",
@@ -465,10 +464,6 @@ func checkDevices(devices []discovery.Device, paths discovery.Paths) []deviceChe
 
 		checks = append(checks, c)
 	}
-
-	sort.Slice(checks, func(i, j int) bool {
-		return checks[i].Address < checks[j].Address
-	})
 
 	return checks
 }
