@@ -161,6 +161,8 @@ have the BPF LSM active: [docs/access-control.md](docs/access-control.md).
 - With real workloads on an L4, an MI325X and a TPU v5e the agent used 0.08% to 0.28%
   of one CPU core and at most 49 MiB of memory.
 - With one LLM on an Intel Core Ultra 7 265 it used 1.5% of one core.
+- With 8 pods with an LLM on 8 Qualcomm Cloud AI 100 cards it used 8.7% of one core and at
+  most 26 MiB.
 - Load test with 10 pods on the same Intel machine: at 1 million calls per second it used
   64% of one core and lost nothing. At 5.5 million calls per second it used 206%, and 29%
   of the calls were lost. All of them were counted as lost.
