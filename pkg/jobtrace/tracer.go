@@ -10,7 +10,6 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
-	"github.com/cilium/ebpf/ringbuf"
 	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 )
 
@@ -42,7 +41,7 @@ type Tracer struct {
 	dropped  *ebpf.Map
 	programs []*ebpf.Program
 	links    []link.Link
-	rb       *ringbuf.Reader
+	rb       *bpfutil.BatchReader
 
 	closeOnce       sync.Once
 	closeReaderOnce sync.Once
@@ -114,7 +113,7 @@ func NewI915(_ uint32, debug bool) (*Tracer, error) {
 func newTracer(objs io.Closer, events, dropped *ebpf.Map, hooks []hook) (*Tracer, error) {
 	t := &Tracer{objs: objs, dropped: dropped}
 
-	rb, err := ringbuf.NewReader(events)
+	rb, err := bpfutil.NewBatchReader(events)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to create job ring buffer reader: %w", err), t.Close())
 	}
@@ -145,20 +144,20 @@ func attachHook(h hook) (link.Link, error) {
 }
 
 func (t *Tracer) ReadEvent() (Event, error) {
-	record, err := t.rb.Read()
+	sample, err := t.rb.Read()
 	if err != nil {
 		return Event{}, fmt.Errorf("failed to read job ring buffer: %w", err)
 	}
 
-	if len(record.RawSample) < int(unsafe.Sizeof(ivpuJobEvent{})) {
+	if len(sample) < int(unsafe.Sizeof(ivpuJobEvent{})) {
 		return Event{}, fmt.Errorf(
 			"invalid job event size: got %d bytes, want at least %d",
-			len(record.RawSample),
+			len(sample),
 			unsafe.Sizeof(ivpuJobEvent{}),
 		)
 	}
 
-	raw := (*ivpuJobEvent)(unsafe.Pointer(&record.RawSample[0]))
+	raw := (*ivpuJobEvent)(unsafe.Pointer(&sample[0]))
 
 	return Event{
 		CgroupID:   raw.CgroupId,

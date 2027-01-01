@@ -5,7 +5,7 @@
 #include <bpf/bpf_helpers.h>
 
 #define MAX_ENTRIES_JOBS	16384
-#define MAX_ENTRIES_JOB_EVENTS	(256 * 1024)
+#define MAX_ENTRIES_JOB_EVENTS	(1024 * 1024)
 
 #define read_kernel(dst, src) \
   bpf_probe_read_kernel((dst), sizeof(*(dst)), __builtin_preserve_access_index(src))

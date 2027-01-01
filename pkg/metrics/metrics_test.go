@@ -118,13 +118,13 @@ func TestRecordIoctl(t *testing.T) {
 
 func TestIncEventsDropped(t *testing.T) {
 	c := NewCollector()
-	c.IncEventsDropped(ReasonQueueFull)
-	c.IncEventsDropped(ReasonQueueFull)
+	c.IncEventsDropped(ReasonNotIndexed)
+	c.IncEventsDropped(ReasonNotIndexed)
 	c.IncEventsDropped(ReasonNotPod)
 
 	got := gather(t, c)
 
-	assertMetric(t, got, "kubenpu_events_dropped_total{reason=queue_full}", 2)
+	assertMetric(t, got, "kubenpu_events_dropped_total{reason=not_indexed}", 2)
 	assertMetric(t, got, "kubenpu_events_dropped_total{reason=not_pod}", 1)
 	assertMetric(t, got, "kubenpu_events_dropped_total{reason=device_unknown}", 0)
 }

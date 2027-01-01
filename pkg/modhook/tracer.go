@@ -11,7 +11,6 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
-	"github.com/cilium/ebpf/ringbuf"
 	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 	"github.com/jrzayev/kubenpu/pkg/loader"
 )
@@ -77,7 +76,7 @@ type Tracer struct {
 	spec     *ebpf.CollectionSpec
 	objects  Objects
 	exitLink link.Link
-	reader   *ringbuf.Reader
+	reader   *bpfutil.BatchReader
 	modules  []*tracedModule
 	settings Settings
 
@@ -102,7 +101,7 @@ func New(opts Options, spec *ebpf.CollectionSpec, objects Objects) (*Tracer, err
 		t.modules = append(t.modules, &tracedModule{Module: m})
 	}
 
-	if t.reader, err = ringbuf.NewReader(t.sharedMap(eventsMapSuffix)); err != nil {
+	if t.reader, err = bpfutil.NewBatchReader(t.sharedMap(eventsMapSuffix)); err != nil {
 		return nil, fmt.Errorf("failed to create %s ring buffer reader: %w", opts.Name, err)
 	}
 
@@ -380,12 +379,12 @@ func (t *Tracer) Traced() bool {
 }
 
 func (t *Tracer) ReadEvent() (loader.Event, error) {
-	record, err := t.reader.Read()
+	sample, err := t.reader.Read()
 	if err != nil {
 		return loader.Event{}, fmt.Errorf("failed to read %s ring buffer: %w", t.opts.Name, err)
 	}
 
-	event, err := loader.DecodeEvent(record.RawSample)
+	event, err := loader.DecodeEvent(sample)
 	if err != nil {
 		return loader.Event{}, fmt.Errorf("%s: %w", t.opts.Name, err)
 	}

@@ -159,9 +159,10 @@ counted the same bytes.
 
 **Limits.**
 
-- The tracepoint is in an open pull request
-  ([#3758](https://github.com/nvdriver/nvdriver/pull/3758)) and not merged. KubeNPU
-  does not use it yet.
+- KubeNPU does not use the tracepoint, it works with fentry or kprobe. The tracepoint
+  was merged on 2026-12-31 ([#3758](https://github.com/nvdriver/nvdriver/pull/3758)).
+  Since 2027-01-01 ([#5247](https://github.com/nvdriver/nvdriver/pull/5247)) the default
+  build of nvdriver has no tracepoints, they need `NV_RS_GPL_TRACEPOINTS=1`.
 - nvdriver cannot start an L4 alone
   ([#3765](https://github.com/nvdriver/nvdriver/issues/3765)). The test used a
   workaround.

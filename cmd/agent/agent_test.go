@@ -13,6 +13,7 @@ import (
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/hw"
 	"github.com/jrzayev/kubenpu/pkg/loader"
+	"github.com/jrzayev/kubenpu/pkg/metrics"
 )
 
 type fakeTracer struct {
@@ -133,6 +134,35 @@ func TestReadEventsWaitsAfterError(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestProcessEventsWaitsForQueue(t *testing.T) {
+	const calls = 10000
+
+	read := 0
+	sources := make(chan func() (loader.Event, error), 1)
+	sources <- func() (loader.Event, error) {
+		if read == calls {
+			return loader.Event{}, ringbuf.ErrClosed
+		}
+		read++
+		return loader.Event{}, nil
+	}
+	close(sources)
+
+	a := &agent{
+		config:    config.Config{QueueSize: 1},
+		collector: metrics.NewCollector(),
+		amd:       &amdMonitor{sources: sources},
+	}
+	stopped := make(chan struct{})
+	close(stopped)
+	a.processEvents(stopped)
+
+	const name = "kubenpu_events_dropped_total{reason=" + metrics.ReasonDeviceUnknown + "}"
+	if got := gatherValues(t, a.collector)[name]; got != calls {
+		t.Errorf("%v events handled, want %d", got, calls)
 	}
 }
 

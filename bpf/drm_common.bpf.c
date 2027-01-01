@@ -8,7 +8,7 @@
 #include <bpf/bpf_tracing.h>
 
 #define MAX_ENTRIES_IOCTLS	640 // Avg 10 or 15 vendors so 640 (20 * 32) will be enough
-#define MAX_ENTRIES_EVENTS	(512 * 1024)
+#define MAX_ENTRIES_EVENTS	(2 * 1024 * 1024)
 #define IOC_SIZESHIFT		16
 #define IOC_SIZEMASK		0x3FFF
 

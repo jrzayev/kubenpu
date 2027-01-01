@@ -97,6 +97,8 @@ PID   COMM     DEVICE        CHANNEL  INTERRUPTS
 5962  python3  0000:00:05.0  37       500
 ```
 
+- `?` in the column COMM: the program ended before `trace` could read its name, for
+  example within 20 ms after its first call.
 - `UNMAPPED` counts calls that are not submit, alloc or wait.
 - `GPU MEMORY BYTES` is the largest size during the trace, read every 500 ms.
 - `unknown`: the program opened the device before the trace started.

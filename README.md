@@ -206,8 +206,10 @@ Does it work on your device? Please send a
 
 ## Roadmap
 
-1. nvdriver: a tracepoint for GPU memory. The
-   [pull request](https://github.com/nvdriver/nvdriver/pull/3758) is open and waits for the authors of nvdriver.
+1. nvdriver: the tracepoint `rm_alloc` for GPU memory was
+   [merged](https://github.com/nvdriver/nvdriver/pull/3758) on 2026-12-31. KubeNPU does not use it, it works with
+   fentry or kprobe. Since 2027-01-01 the default build of nvdriver has no tracepoints, they need
+   `NV_RS_GPL_TRACEPOINTS=1`.
 2. NVIDIA without kprobe: tracepoints in the official open driver, and a setting with
    the values `auto`, `tracepoint`, `fentry` and `kprobe`. kprobe stays.
 

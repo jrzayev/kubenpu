@@ -30,4 +30,4 @@ annotations:
     - name: Documentation
       url: https://github.com/jrzayev/kubenpu#readme
     - name: Grafana dashboards
-      url: https://github.com/jrzayev/kubenpu/tree/main/dashboards
+      url: https://github.com/jrzayev/kubenpu/tree/main/boards

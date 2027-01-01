@@ -22,7 +22,7 @@ after=$(scrape) || exit 1
 
 printf '%s\n@after\n%s\n' "$before" "$after" | awk -v interval="$interval" '
   BEGIN {
-    count = split("ringbuf_full queue_full program_skipped", reasons, " ")
+    count = split("ringbuf_full program_skipped", reasons, " ")
     for (i = 1; i <= count; i++) known[reasons[i]] = 1
     sign = -1
   }

@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -222,6 +224,121 @@ func TestHostMapContainerInfo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setComm(t *testing.T, procRoot string, tgid uint32, name string) {
+	t.Helper()
+
+	dir := filepath.Join(procRoot, strconv.FormatUint(uint64(tgid), 10))
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "comm"), []byte(name+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newCachedHostMap(t *testing.T, procRoot string, units ...string) (*HostMap, []uint64) {
+	t.Helper()
+
+	cgroupRoot := t.TempDir()
+	ids := make([]uint64, len(units))
+	for i, unit := range units {
+		path := filepath.Join(cgroupRoot, unit)
+		if err := os.Mkdir(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = inodeOf(t, path)
+	}
+
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return h, ids
+}
+
+func TestHostMapCache(t *testing.T) {
+	procRoot := t.TempDir()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, ids := newCachedHostMap(t, procRoot, "first.service", "second.service")
+		check := func(step string, cgroupID uint64, tgid uint32, unit, process string) {
+			t.Helper()
+
+			got, err := h.ContainerInfo(cgroupID, tgid)
+			want := ContainerInfo{Namespace: "_host", PodName: unit, ContainerName: process}
+			if err != nil || got != want {
+				t.Errorf("%s: ContainerInfo() = %+v, %v, want %+v", step, got, err, want)
+			}
+		}
+
+		check("name not readable yet", ids[0], 42, "first", "unknown")
+		setComm(t, procRoot, 42, "sh")
+		check("unknown is not cached", ids[0], 42, "first", "sh")
+
+		setComm(t, procRoot, 42, "python3")
+		time.Sleep(hostCacheTTL - time.Nanosecond)
+		check("before the time limit", ids[0], 42, "first", "sh")
+		check("same tgid in another cgroup", ids[1], 42, "second", "python3")
+		time.Sleep(time.Nanosecond)
+		check("after the time limit", ids[0], 42, "first", "python3")
+
+		if err := os.RemoveAll(filepath.Join(procRoot, "42")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(hostCacheTTL)
+		check("process ended", ids[0], 42, "first", "python3")
+		check("unknown process", ids[0], 43, "first", "unknown")
+	})
+}
+
+func TestHostMapCacheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &HostMap{}
+		for tgid := range uint32(hostCacheLimit + 1) {
+			h.store(processKey{cgroupID: 1, tgid: tgid}, ContainerInfo{})
+			if len(h.cache) > hostCacheLimit {
+				t.Fatalf("%d entries, want at most %d", len(h.cache), hostCacheLimit)
+			}
+		}
+
+		last := processKey{cgroupID: 1, tgid: hostCacheLimit}
+		if _, ok := h.cache[last]; !ok {
+			t.Error("the newest entry is missing")
+		}
+
+		time.Sleep(hostCacheTTL)
+		h.store(processKey{cgroupID: 2, tgid: 1}, ContainerInfo{})
+		if len(h.cache) != 1 {
+			t.Errorf("%d entries after the time limit, want 1", len(h.cache))
+		}
+	})
+}
+
+func TestHostMapCacheConcurrentUse(t *testing.T) {
+	const processes = 50
+
+	procRoot := t.TempDir()
+	h, ids := newCachedHostMap(t, procRoot, "llm.service")
+	for tgid := range uint32(processes) {
+		setComm(t, procRoot, tgid, "python"+strconv.FormatUint(uint64(tgid), 10))
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for i := range uint32(20 * processes) {
+				tgid := i % processes
+				got, err := h.ContainerInfo(ids[0], tgid)
+				if want := "python" + strconv.FormatUint(uint64(tgid), 10); err != nil || got.ContainerName != want {
+					t.Errorf("ContainerInfo(%d) = %+v, %v, want %s", tgid, got, err, want)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestHostMapLateCgroup(t *testing.T) {

@@ -25,7 +25,7 @@ type Loader struct {
 	bpfObjects bpfObjects
 	entryHook  link.Link
 	exitHook   link.Link
-	rb         *ringbuf.Reader
+	rb         *bpfutil.BatchReader
 
 	closeOnce       sync.Once
 	closeReaderOnce sync.Once
@@ -200,7 +200,7 @@ func (l *Loader) detach() error {
 }
 
 func (l *Loader) CreateReader() error {
-	rb, err := ringbuf.NewReader(l.bpfObjects.Events)
+	rb, err := bpfutil.NewBatchReader(l.bpfObjects.Events)
 	if err != nil {
 		return fmt.Errorf("failed to create ring buffer reader: %w", err)
 	}
@@ -210,7 +210,7 @@ func (l *Loader) CreateReader() error {
 }
 
 func (l *Loader) ReadEvent() (Event, error) {
-	record, err := l.rb.Read()
+	sample, err := l.rb.Read()
 	if err != nil {
 		if errors.Is(err, ringbuf.ErrClosed) {
 			return Event{}, err
@@ -219,7 +219,7 @@ func (l *Loader) ReadEvent() (Event, error) {
 		return Event{}, fmt.Errorf("failed to read ring buffer: %w", err)
 	}
 
-	return DecodeEvent(record.RawSample)
+	return DecodeEvent(sample)
 }
 
 func DecodeEvent(sample []byte) (Event, error) {

@@ -4,7 +4,7 @@
 #include "common.h"
 #include <bpf/bpf_helpers.h>
 
-#define MAX_ENTRIES_MODULE_EVENTS	(512 * 1024)
+#define MAX_ENTRIES_MODULE_EVENTS	(2 * 1024 * 1024)
 #define MAX_HANDLERS	2
 #define MAX_HANDOVER_NS	1000000000ULL
 

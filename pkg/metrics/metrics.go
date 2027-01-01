@@ -16,7 +16,6 @@ const (
 	ReasonNotPod            = "not_pod"
 	ReasonNotIndexed        = "not_indexed"
 	ReasonContainerNotFound = "container_not_found"
-	ReasonQueueFull         = "queue_full"
 	ReasonLookupError       = "lookup_error"
 	ReasonRingbufFull       = "ringbuf_full"
 	ReasonProgramSkipped    = "program_skipped"
@@ -28,7 +27,6 @@ var dropReasons = []string{
 	ReasonNotPod,
 	ReasonNotIndexed,
 	ReasonContainerNotFound,
-	ReasonQueueFull,
 	ReasonLookupError,
 }
 

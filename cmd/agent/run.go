@@ -113,13 +113,7 @@ func (a *agent) processEvents(stopped <-chan struct{}) {
 	queue := make(chan queueItem, a.config.QueueSize)
 	readErrors := newRateLimitedLogger(errorLogInterval)
 
-	enqueue := func(item queueItem) {
-		select {
-		case queue <- item:
-		default:
-			a.collector.IncEventsDropped(metrics.ReasonQueueFull)
-		}
-	}
+	enqueue := func(item queueItem) { queue <- item }
 
 	var worker, readers sync.WaitGroup
 

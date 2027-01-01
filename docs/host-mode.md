@@ -47,7 +47,10 @@ How a cgroup becomes the label `pod`:
 | `app-com.google.Chrome-3141.scope` | `com.google.Chrome` |
 | none | `unknown` |
 
-A process that ends before the agent reads its name has the container `unknown`.
+The agent keeps a name for 5 seconds. A process that ends before the agent reads its name
+has the container `unknown`. This can happen when it ends within 20 ms after its first
+call. If its unit is gone too, its calls are lost and counted as `not_indexed`, see
+[Lost events](metrics.md#lost-events).
 
 ## Example
 

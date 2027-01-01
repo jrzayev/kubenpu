@@ -191,7 +191,7 @@ The agent reads environment variables. The Helm values set them:
 |------------|----------|---------|---------|
 | `config.criSocketPath` | `KUBENPU_CRI_SOCKET_PATH` | `/run/containerd/containerd.sock`, without Helm the path of k3s | socket of the container runtime |
 | `config.intervalSeconds` | `KUBENPU_INTERVAL` | `5` | how often GPU memory, compute units and VFIO data are read |
-| `config.queueSize` | `KUBENPU_QUEUE_SIZE` | `4096` | events that can wait in the agent. More are counted as `queue_full` |
+| `config.queueSize` | `KUBENPU_QUEUE_SIZE` | `4096` | events that can wait in the agent. More events wait in the ring buffer of the kernel |
 | `config.cacheTTLSeconds` | `KUBENPU_CACHE_TTL` | `60` | how long the name of a container is remembered |
 | `config.criTimeoutSeconds` | `KUBENPU_CRI_TIMEOUT` | `5` | longest wait for the container runtime |
 | `config.shutdownTimeoutSeconds` | `KUBENPU_SHUTDOWN_TIMEOUT` | `5` | longest wait for open requests at the end |
@@ -244,7 +244,7 @@ can rename the labels `namespace` and `pod` of the metrics to `exported_namespac
 
 ## Dashboards
 
-Import the files from [`dashboards/`](../dashboards) in Grafana:
+Import the files from [`boards/`](../boards) in Grafana:
 
 | file | question |
 |------|----------|

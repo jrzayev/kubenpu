@@ -176,7 +176,7 @@ The agent does not estimate. A call that it saw but could not count is in
 | reason | cause |
 |--------|-------|
 | `not_pod` | the process is not in a pod. Normal for programs of the host, this is not a loss |
-| `ringbuf_full`, `queue_full` | too many calls, the agent could not keep up |
+| `ringbuf_full` | too many calls, the agent could not keep up |
 | `program_skipped` | the kernel did not run the eBPF program: it was already running on this CPU, or too many calls were inside the driver at once (only kretprobe). This is an upper limit, it can include calls that KubeNPU does not count |
 | `not_indexed`, `container_not_found` | the container was gone before the agent found its name |
 | `lookup_error` | the container runtime did not answer |

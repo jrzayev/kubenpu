@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -15,11 +16,25 @@ import (
 const (
 	containerIDLength      = 64
 	shortContainerIDLength = 12
+
+	unknownName = "unknown"
+
+	hostCacheTTL   = 5 * time.Second
+	hostCacheLimit = 4096
 )
+
+type processKey struct {
+	cgroupID uint64
+	tgid     uint32
+}
 
 type HostMap struct {
 	index    *Index
 	procRoot string
+
+	mu        sync.RWMutex
+	cache     map[processKey]cacheEntry
+	cleanedAt time.Time
 
 	cgroupIndexRebuilds atomic.Uint64
 }
@@ -85,12 +100,12 @@ func processName(procRoot string, tgid uint32) string {
 
 	data, err := os.ReadFile(commPath)
 	if err != nil {
-		return "unknown"
+		return unknownName
 	}
 
 	name := strings.TrimSuffix(string(data), "\n")
 	if name == "" {
-		return "unknown"
+		return unknownName
 	}
 
 	return name
@@ -99,7 +114,7 @@ func processName(procRoot string, tgid uint32) string {
 func hostContainerInfo(procRoot, cgroupPath string, tgid uint32) ContainerInfo {
 	name := unitName(unitFromCgroupPath(cgroupPath))
 	if name == "" {
-		name = "unknown"
+		name = unknownName
 	}
 
 	return ContainerInfo{
@@ -138,6 +153,15 @@ func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, er
 		return ContainerInfo{}, errors.New("cgroup ID is empty")
 	}
 
+	key := processKey{cgroupID: cgroupID, tgid: tgid}
+	h.mu.RLock()
+	entry, ok := h.cache[key]
+	h.mu.RUnlock()
+
+	if ok && time.Since(entry.storedAt) < hostCacheTTL {
+		return entry.info, nil
+	}
+
 	cgroupPath, err := h.index.Lookup(cgroupID)
 
 	if errors.Is(err, ErrNotIndexed) {
@@ -159,7 +183,38 @@ func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, er
 		return ContainerInfo{}, fmt.Errorf("lookup cgroup %d: %w", cgroupID, err)
 	}
 
-	return hostContainerInfo(h.procRoot, cgroupPath, tgid), nil
+	info := hostContainerInfo(h.procRoot, cgroupPath, tgid)
+	if info.ContainerName == unknownName {
+		if ok {
+			return entry.info, nil
+		}
+		return info, nil
+	}
+	h.store(key, info)
+
+	return info, nil
+}
+
+func (h *HostMap) store(key processKey, info ContainerInfo) {
+	now := time.Now()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if now.Sub(h.cleanedAt) >= hostCacheTTL {
+		cache := make(map[processKey]cacheEntry)
+		for process, entry := range h.cache {
+			if now.Sub(entry.storedAt) < hostCacheTTL {
+				cache[process] = entry
+			}
+		}
+		h.cache, h.cleanedAt = cache, now
+	}
+	if len(h.cache) >= hostCacheLimit {
+		h.cache = make(map[processKey]cacheEntry)
+	}
+
+	h.cache[key] = cacheEntry{info: info, storedAt: now}
 }
 
 func (h *HostMap) CgroupIndexRebuilds() uint64 {

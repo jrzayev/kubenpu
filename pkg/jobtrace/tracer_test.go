@@ -4,10 +4,10 @@ import (
 	"errors"
 	"os"
 	"testing"
-	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/sys/unix"
 )
 
@@ -143,15 +143,15 @@ func TestIvpuFenceJobs(t *testing.T) {
 
 	swSyncIoctl(t, timeline, swSyncIncrease, unsafe.Pointer(new(uint32(1))))
 	check("job finished", 0, 1)
-	tracer.rb.SetDeadline(time.Now().Add(time.Second))
+	_, _ = unix.Close(first), unix.Close(third)
+	if err = tracer.CloseReader(); err != nil {
+		t.Fatalf("CloseReader() error = %v", err)
+	}
 	event, err := tracer.ReadEvent()
 	if err != nil || event.TGID != uint32(os.Getpid()) || event.Minor != minor || event.DurationNs == 0 {
 		t.Errorf("ReadEvent() = %+v, %v, want the job of process %d on minor %d", event, err, os.Getpid(), minor)
 	}
-
-	_, _ = unix.Close(first), unix.Close(third)
-	tracer.rb.SetDeadline(time.Now().Add(10 * time.Millisecond))
-	if event, err = tracer.ReadEvent(); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if event, err = tracer.ReadEvent(); !errors.Is(err, ringbuf.ErrClosed) {
 		t.Errorf("ReadEvent() = %+v, %v, want no more jobs", event, err)
 	}
 }
