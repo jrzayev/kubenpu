@@ -162,10 +162,11 @@ have the BPF LSM active: [docs/access-control.md](docs/access-control.md).
   of one CPU core and at most 49 MiB of memory.
 - With one LLM on an Intel Core Ultra 7 265 it used 1.5% of one core.
 - With 8 pods with an LLM on 8 Qualcomm Cloud AI 100 cards it used 8.7% of one core and at
-  most 26 MiB.
-- Load test with 10 pods on the same Intel machine: at 1 million calls per second it used
-  64% of one core and lost nothing. At 5.5 million calls per second it used 206%, and 29%
-  of the calls were lost. All of them were counted as lost.
+  most 26 MiB. This was before 0.3.2. At the same number of calls on the Intel machine 0.3.1
+  used 4.3% and 6.6%, and 0.3.2 about 1%.
+- Load test on the same Intel machine: at 1 million calls per second 0.3.2 used 46% of one
+  core and lost none of 45 million calls. At 5.5 million calls per second an older version
+  used 206%, and 29% of the calls were lost. All of them were counted as lost.
 
 Cost of one call and a 2 hour test: [docs/overhead.md](docs/overhead.md).
 

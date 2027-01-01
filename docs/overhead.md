@@ -4,6 +4,7 @@ What the agent costs, and what happens when there are too many calls.
 
 - [With a real workload](#with-a-real-workload)
 - [One call](#one-call)
+- [Few calls](#few-calls)
 - [Many calls](#many-calls)
 - [Two hours with stub drivers](#two-hours-with-stub-drivers)
 - [Measure it yourself](#measure-it-yourself)
@@ -24,6 +25,9 @@ call, so there is little to count. On Qualcomm and Intel devices work starts wit
 call. In the Qualcomm run the agent counted one submit and one wait for each inference.
 With one LLM on an Intel Core Ultra 7 265 (k3s, Debian 13, Linux 6.12) it used 1.5% of one
 core.
+
+These runs were made with 0.3.1 or older. Since 0.3.2 the agent reads calls in batches and
+needs less CPU when calls are rare, see [Few calls](#few-calls).
 
 ![CPU and memory of the agent on the NVIDIA L4](images/agent-cost.png)
 
@@ -55,14 +59,38 @@ calls:
 
 A CUDA program makes few such calls: 1 for 173992 launches.
 
+## Few calls
+
+376 calls per second from 8 threads on the Core Ultra 7 265, 30 seconds for each value. This
+is as many as the agent counted in the Qualcomm run:
+
+| version | mode | CPU, % of one core | memory |
+|---------|------|--------------------|--------|
+| 0.3.1 | host mode | 4.3 and 6.6 | 28 and 29 MiB |
+| 0.3.2 | host mode | 1.0 and 1.1 | 58 and 57 MiB |
+| 0.3.2 | k3s | 0.7 and 1.1 | 50 and 30 MiB |
+
+Containers that end quickly are counted too. 5 pods for each row, in k3s, with other load on
+the same GPU. The table shows the pods with all calls counted:
+
+| the container uses the GPU for | 0.3.1 | 0.3.2 |
+|--------------------------------|-------|-------|
+| 2 ms | 4 of 5 | 5 of 5 |
+| 20 ms | 5 of 5 | 5 of 5 |
+| 50 ms | 4 of 5 | 5 of 5 |
+| 100 ms, 300 ms and 1 second | 15 of 15 | 15 of 15 |
+
 ## Many calls
 
-10 pods on the same Core Ultra 7 265 called `drm_ioctl` in a loop:
+Pods on the same Core Ultra 7 265 called `drm_ioctl` in a loop:
 
-| calls per second | lost | CPU of the agent | memory |
-|------------------|------|------------------|--------|
-| 1 million | none | 64% of one core | 30 MiB |
-| 5.5 million | 29% | 206% of one core | 30 MiB |
+| version | calls per second | lost | CPU of the agent | memory |
+|---------|------------------|------|------------------|--------|
+| 0.3.2, 1 pod | 1 million | none of 45 million | 46% of one core | 29 MiB |
+| older, 10 pods | 1 million | none | 64% of one core | 30 MiB |
+| older, 10 pods | 5.5 million | 29% | 206% of one core | 30 MiB |
+
+In host mode 0.3.2 missed 1 of about 30 million calls at this rate.
 
 Lost calls are not silent. The agent counts them in
 [`kubenpu_events_dropped_total`](metrics.md#lost-events).
