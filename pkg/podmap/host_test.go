@@ -169,7 +169,7 @@ func TestHostMapContainerInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func newCachedHostMap(t *testing.T, procRoot string, units ...string) (*HostMap,
 		ids[i] = inodeOf(t, path)
 	}
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestHostMapCacheLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := &HostMap{}
 		for tgid := range uint32(hostCacheLimit + 1) {
-			h.store(processKey{cgroupID: 1, tgid: tgid}, ContainerInfo{})
+			h.store(processKey{cgroupID: 1, tgid: tgid}, ContainerInfo{}, 0)
 			if len(h.cache) > hostCacheLimit {
 				t.Fatalf("%d entries, want at most %d", len(h.cache), hostCacheLimit)
 			}
@@ -310,11 +310,153 @@ func TestHostMapCacheLimit(t *testing.T) {
 		}
 
 		time.Sleep(hostCacheTTL)
-		h.store(processKey{cgroupID: 2, tgid: 1}, ContainerInfo{})
+		h.store(processKey{cgroupID: 2, tgid: 1}, ContainerInfo{}, 0)
 		if len(h.cache) != 1 {
 			t.Errorf("%d entries after the time limit, want 1", len(h.cache))
 		}
 	})
+}
+
+func TestHostMapCallerInfo(t *testing.T) {
+	const (
+		running = 42
+		ended   = 43
+		unnamed = 44
+		unseen  = 45
+	)
+
+	procRoot := t.TempDir()
+	setComm(t, procRoot, running, "python3")
+	h, ids := newCachedHostMap(t, procRoot, "llm.service")
+	known, removed, noUnit := ids[0], uint64(1<<60), uint64(1<<60+1)
+	callers := map[processKey][2]string{
+		{known, running}:   {"sh", "other.service"},
+		{known, ended}:     {"curl", "other.service"},
+		{known, unnamed}:   {"", "other.service"},
+		{removed, running}: {"sh", "job.service"},
+		{removed, ended}:   {"curl", "docker-" + containerID + ".scope"},
+		{noUnit, ended}:    {"curl", ""},
+	}
+	h.callers = func(cgroupID uint64, tgid uint32) (string, string, bool) {
+		caller, ok := callers[processKey{cgroupID, tgid}]
+		return caller[0], caller[1], ok
+	}
+
+	tests := []struct {
+		name     string
+		cgroupID uint64
+		tgid     uint32
+		unit     string
+		process  string
+	}{
+		{"running process", known, running, "llm", "python3"},
+		{"ended process", known, ended, "llm", "curl"},
+		{"ended process without a name", known, unnamed, "llm", "unknown"},
+		{"ended process that is not in the map", known, unseen, "llm", "unknown"},
+		{"running process, removed cgroup", removed, running, "job", "python3"},
+		{"ended process, removed cgroup", removed, ended, "docker-0123456789ab", "curl"},
+		{"ended process, removed cgroup without a unit", noUnit, ended, "unknown", "curl"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := h.ContainerInfo(tt.cgroupID, tt.tgid); (err != nil) != (tt.cgroupID != known) {
+				t.Errorf("ContainerInfo() error = %v, want an error only for a removed cgroup", err)
+			}
+
+			got, err := h.CallerInfo(tt.cgroupID, tt.tgid, 1)
+			want := ContainerInfo{Namespace: "_host", PodName: tt.unit, ContainerName: tt.process}
+			if err != nil || got != want {
+				t.Errorf("CallerInfo() = %+v, %v, want %+v", got, err, want)
+			}
+		})
+	}
+
+	if _, err := h.CallerInfo(removed, unseen, 1); !errors.Is(err, ErrNotIndexed) {
+		t.Errorf("CallerInfo(not in the map) error = %v, want %v", err, ErrNotIndexed)
+	}
+}
+
+func TestHostMapReusedProcessID(t *testing.T) {
+	const tgid = 42
+
+	procRoot := t.TempDir()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, ids := newCachedHostMap(t, procRoot, "llm.service")
+		caller := ""
+		h.callers = func(uint64, uint32) (string, string, bool) { return caller, "llm.service", caller != "" }
+		check := func(step string, commHash uint32, process string) {
+			t.Helper()
+
+			got, err := h.CallerInfo(ids[0], tgid, commHash)
+			want := ContainerInfo{Namespace: "_host", PodName: "llm", ContainerName: process}
+			if err != nil || got != want {
+				t.Errorf("%s: CallerInfo() = %+v, %v, want %+v", step, got, err, want)
+			}
+		}
+
+		setComm(t, procRoot, tgid, "first")
+		check("running process", 1, "first")
+		setComm(t, procRoot, tgid, "second")
+		check("same name in the call", 1, "first")
+		check("new name in the call", 2, "second")
+		check("no name in the event", 0, "second")
+
+		if err := os.RemoveAll(filepath.Join(procRoot, strconv.Itoa(tgid))); err != nil {
+			t.Fatal(err)
+		}
+		check("new process that is not in the map", 3, "unknown")
+		caller = "third"
+		check("new process that has ended", 3, "third")
+		caller = ""
+		check("name from the map is cached", 3, "third")
+		time.Sleep(hostCacheTTL)
+		check("last known name", 3, "third")
+		check("name of another process", 4, "unknown")
+	})
+}
+
+func TestSameUnitFromPathAndCaller(t *testing.T) {
+	scope := "docker-" + containerID + ".scope"
+
+	tests := map[string]string{
+		"/sys/fs/cgroup/system.slice/cups.service":                                                "cups",
+		"/sys/fs/cgroup/system.slice/systemd-udevd.service/udev":                                  "systemd-udevd",
+		"/sys/fs/cgroup/system.slice/" + scope:                                                    "docker-0123456789ab",
+		"/sys/fs/cgroup/system.slice/" + scope + "/init/worker":                                   "docker-0123456789ab",
+		"/sys/fs/cgroup/user.slice/user-1000.slice/session-2.scope":                               "session-2",
+		"/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/init.scope":                  "init",
+		"/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/tunnel.service":    "tunnel",
+		"/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-7.scope": "gnome",
+		"/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice":                   "user@1000",
+		"/sys/fs/cgroup/docker/" + containerID:                                                    "unknown",
+		"/sys/fs/cgroup":                                                                          "unknown",
+	}
+
+	for path, want := range tests {
+		fromPath := hostContainerInfo(path, "python3")
+		fromCaller := hostContainerInfo(unitFromCgroupPath(path), "python3")
+		if fromPath.PodName != want || fromCaller != fromPath {
+			t.Errorf("%s: unit from the path %q, from the caller %q, want %q", path, fromPath.PodName, fromCaller.PodName, want)
+		}
+	}
+}
+
+func TestLabelName(t *testing.T) {
+	tests := map[string]string{
+		"":                     "unknown",
+		"python3":              "python3",
+		"видео":                "видео",
+		"видеокодировщик"[:15]: "видеоко?",
+		"\xff\xfe":             "?",
+	}
+
+	for name, want := range tests {
+		if got := labelName(name); got != want {
+			t.Errorf("labelName(%q) = %q, want %q", name, got, want)
+		}
+	}
 }
 
 func TestHostMapCacheConcurrentUse(t *testing.T) {
@@ -357,7 +499,7 @@ func TestHostMapLateCgroup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +536,7 @@ func TestHostMapUnknownCgroup(t *testing.T) {
 	cgroupRoot := t.TempDir()
 	procRoot := t.TempDir()
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +613,7 @@ func TestHostMapListContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +658,7 @@ func TestHostMapShortContainerID(t *testing.T) {
 		}
 	}
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +687,7 @@ func TestHostMapListContainersReadError(t *testing.T) {
 	cgroupRoot := t.TempDir()
 	procRoot := filepath.Join(t.TempDir(), "missing-proc")
 
-	h, err := NewHostMap(cgroupRoot, procRoot, time.Second)
+	h, err := NewHostMap(cgroupRoot, procRoot, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

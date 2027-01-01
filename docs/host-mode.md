@@ -35,7 +35,7 @@ There is no pod, so the labels have another meaning:
 |-------|-------|
 | `namespace` | always `_host` |
 | `pod` | the systemd unit of the process, from its cgroup |
-| `container` | the name of the process, from `/proc/<pid>/comm` |
+| `container` | the name of the process, as in `/proc/<pid>/comm` |
 
 How a cgroup becomes the label `pod`:
 
@@ -47,10 +47,14 @@ How a cgroup becomes the label `pod`:
 | `app-com.google.Chrome-3141.scope` | `com.google.Chrome` |
 | none | `unknown` |
 
-The agent keeps a name for 5 seconds. A process that ends before the agent reads its name
-has the container `unknown`. This can happen when it ends within 20 ms after its first
-call. If its unit is gone too, its calls are lost and counted as `not_indexed`, see
-[Lost events](metrics.md#lost-events).
+A process that gets a new name, for example with `exec`, has it from its next call on. A
+process that has already ended keeps the name and the unit that it had at its last call,
+also when the unit is gone.
+
+For a TPU or another VFIO device the agent reads the name only every 5 seconds, see
+`KUBENPU_INTERVAL` in [Settings](installation.md#settings). A process there that ends
+before this has the container `unknown`. If its unit is gone too, its interrupts are lost
+and counted as `not_indexed`, see [Lost events](metrics.md#lost-events).
 
 ## Example
 

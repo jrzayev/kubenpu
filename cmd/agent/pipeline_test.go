@@ -57,6 +57,9 @@ func newTestPipeline(info podmap.ContainerInfo, err error) *pipeline {
 			},
 		},
 		collector: metrics.NewCollector(),
+		callerInfo: func(uint64, uint32, uint32) (podmap.ContainerInfo, error) {
+			return info, err
+		},
 		containerInfo: func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error) {
 			return info, err
 		},
@@ -139,18 +142,33 @@ func TestPipelineDrops(t *testing.T) {
 	}
 }
 
-func TestPipelineJobTGID(t *testing.T) {
+func TestPipelineCaller(t *testing.T) {
+	type caller struct {
+		cgroupID       uint64
+		tgid, commHash uint32
+	}
+
 	p := newTestPipeline(podmap.ContainerInfo{}, nil)
 
-	var got uint32
-	p.containerInfo = func(_ uint64, tgid uint32) (podmap.ContainerInfo, error) {
-		got = tgid
+	var got caller
+	p.callerInfo = func(cgroupID uint64, tgid, commHash uint32) (podmap.ContainerInfo, error) {
+		got = caller{cgroupID, tgid, commHash}
 		return podmap.ContainerInfo{}, nil
 	}
 
-	p.handle(queueItem{job: jobtrace.Event{Major: 261, TGID: 42}, isJob: true})
-	if got != 42 {
-		t.Errorf("containerInfo() tgid = %d, want 42", got)
+	tests := map[string]struct {
+		item queueItem
+		want caller
+	}{
+		"ioctl": {queueItem{ioctl: loader.Event{Major: 261, CgroupID: 7, TGID: 42, CommHash: 9}}, caller{7, 42, 9}},
+		"job":   {queueItem{job: jobtrace.Event{Major: 261, CgroupID: 8, TGID: 43}, isJob: true}, caller{8, 43, 0}},
+	}
+
+	for name, tt := range tests {
+		p.handle(tt.item)
+		if got != tt.want {
+			t.Errorf("%s: callerInfo() called with %+v, want %+v", name, got, tt.want)
+		}
 	}
 }
 

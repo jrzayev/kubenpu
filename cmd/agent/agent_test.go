@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -80,6 +81,23 @@ func TestCloseRunsInReverseOrder(t *testing.T) {
 
 	if want := []string{"nvidia", "jobs", "loader"}; !slices.Equal(closed, want) {
 		t.Errorf("closed %v, want %v", closed, want)
+	}
+}
+
+func TestCallersOnlyInHostMode(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to create eBPF maps")
+	}
+
+	for mode, want := range map[string]bool{modeHost: true, modeK8s: false} {
+		a := &agent{mode: mode, devices: []discovery.Device{{DriverName: "nvidia"}}}
+		if err := a.loadPrograms(); err != nil {
+			t.Fatalf("%s: loadPrograms() error = %v", mode, err)
+		}
+		if got := a.callers != nil; got != want {
+			t.Errorf("%s: callers are kept: %v, want %v", mode, got, want)
+		}
+		a.close()
 	}
 }
 

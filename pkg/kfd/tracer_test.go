@@ -3,7 +3,11 @@ package kfd
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -11,6 +15,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
@@ -236,6 +241,93 @@ func TestEqualCallsAfterSwitch(t *testing.T) {
 
 	attach(link.Kretprobe(function, objects.Programs[bpfProgKubenpuKfdKretprobe], nil))
 	check("switched back to kprobe", modhook.HookKprobe, calls, calls)
+}
+
+func TestCallerNames(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to load eBPF programs")
+	}
+
+	path := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(path, "random", "parameters"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	file, err := os.Open("/dev/urandom")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer file.Close()
+	name, err := os.ReadFile("/proc/self/comm")
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+
+	saved := modules
+	defer func() { modules = saved }()
+	modules = []modhook.Module{{
+		Name:     "random",
+		Handlers: []modhook.Handler{{Ioctl: "random_ioctl", Program: "kubenpu_kfd"}},
+	}}
+
+	callers, err := loader.NewCallers()
+	if err != nil {
+		t.Fatalf("NewCallers() error = %v", err)
+	}
+	defer callers.Close()
+
+	tests := []struct {
+		name       string
+		kprobeOnly bool
+		callers    *loader.Callers
+	}{
+		{"fentry", false, callers},
+		{"kprobe", true, callers},
+		{"fentry without the map", false, nil},
+		{"kprobe without the map", true, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tracer, err := New(Options{
+				Path: t.TempDir(), ModulePath: path, KprobeOnly: tt.kprobeOnly, Callers: tt.callers, Changed: func() {},
+				Snapshot: func() ([]openfiles.Holder, error) { return nil, nil },
+			})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			defer tracer.Close()
+			if err = tracer.Update(time.Now()); err != nil {
+				t.Fatalf("Update() error = %v", err)
+			}
+
+			var stopped atomic.Bool
+			var calls sync.WaitGroup
+			calls.Go(func() {
+				for !stopped.Load() {
+					unix.Syscall(unix.SYS_IOCTL, file.Fd(), 0xC0184B0C, 0)
+					time.Sleep(time.Millisecond)
+				}
+			})
+			event, err := tracer.ReadEvent()
+			for err == nil && event.TGID != uint32(os.Getpid()) {
+				event, err = tracer.ReadEvent()
+			}
+			stopped.Store(true)
+			calls.Wait()
+			if err != nil {
+				t.Fatalf("ReadEvent() error = %v", err)
+			}
+
+			kept := tt.callers != nil
+			comm, _, ok := tt.callers.Lookup(event.CgroupID, event.TGID)
+			if ok != kept || (kept && comm != strings.TrimSpace(string(name))) {
+				t.Errorf("Lookup() = %q, %v, want %q, %v", comm, ok, name, kept)
+			}
+			if got := event.CommHash != 0; got != kept {
+				t.Errorf("CommHash = %#x, want a hash: %v", event.CommHash, kept)
+			}
+		})
+	}
 }
 
 func TestCloseWithoutLoad(t *testing.T) {

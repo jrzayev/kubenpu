@@ -153,6 +153,7 @@ func (a *agent) newPipeline() *pipeline {
 		devices:       a.nodes,
 		driverNodes:   a.driverNodes,
 		collector:     a.collector,
+		callerInfo:    a.callerInfo,
 		containerInfo: a.containerInfo,
 		lookupErrors:  newRateLimitedLogger(errorLogInterval),
 		accessDenials: newRateLimitedLogger(errorLogInterval),

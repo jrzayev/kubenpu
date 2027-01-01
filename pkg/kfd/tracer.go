@@ -11,7 +11,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
-	"github.com/jrzayev/kubenpu/pkg/bpfutil"
+	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 	"golang.org/x/sys/unix"
@@ -33,6 +33,7 @@ type Options struct {
 	ModulePath string
 	Debug      bool
 	KprobeOnly bool
+	Callers    *loader.Callers
 	Changed    func()
 	Snapshot   func() ([]openfiles.Holder, error)
 }
@@ -71,7 +72,11 @@ func New(opts Options) (*Tracer, error) {
 
 	t := &Tracer{snapshot: opts.Snapshot}
 	t.owners = newOwners(opts.Path, t.process)
-	if err = spec.LoadAndAssign(&t.objs, bpfutil.LoadOptions(opts.Debug)); err != nil {
+	loadOptions, err := opts.Callers.LoadOptions(spec, opts.Debug)
+	if err != nil {
+		return nil, err
+	}
+	if err = spec.LoadAndAssign(&t.objs, loadOptions); err != nil {
 		return nil, fmt.Errorf("failed to load kfd maps: %w", err)
 	}
 
@@ -95,6 +100,7 @@ func New(opts Options) (*Tracer, error) {
 
 func (t *Tracer) sharedMaps() map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
+		"callers":       t.objs.Callers,
 		"kfd_calls":     t.objs.KfdCalls,
 		"kfd_config":    t.objs.KfdConfig,
 		"kfd_counters":  t.objs.KfdCounters,

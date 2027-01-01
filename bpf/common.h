@@ -40,7 +40,8 @@ struct event {
   __s32  ret;
   __u16  major;
   __u8   kind;
-  __u8   _pad[5];
+  __u8   _pad;
+  __u32  comm_hash;
 };
 
 struct job_event {

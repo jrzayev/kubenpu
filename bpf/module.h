@@ -2,6 +2,7 @@
 #define KUBENPU_MODULE_H
 #include "vmlinux.h"
 #include "common.h"
+#include "caller.h"
 #include <bpf/bpf_helpers.h>
 
 #define MAX_ENTRIES_MODULE_EVENTS	(2 * 1024 * 1024)
@@ -41,11 +42,12 @@ struct module_call {
   __u64  switches;
   __u32  cmd;
   __u32  minor;
+  __u32  comm_hash;
   __u16  major;
   __u8   hook;
   __u8   handler;
   __u8   active;
-  __u8   _pad[3];
+  __u8   _pad[7];
 };
 
 struct {
@@ -132,6 +134,8 @@ static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 h
     return 0;
   }
 
+  __u64 cgroup_id = bpf_get_current_cgroup_id();
+  __u32 comm_hash = keep_caller(cgroup_id);
   __u64 start_ns = bpf_ktime_get_ns();
   if (call->active) {
     if (call->hook != hook && call->file == (__u64)file && call->cmd == cmd && call->arg == arg &&
@@ -146,11 +150,12 @@ static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 h
   set_device(call, file);
   call->timestamp = bpf_ktime_get_tai_ns();
   call->start_ns = start_ns;
-  call->cgroup_id = bpf_get_current_cgroup_id();
+  call->cgroup_id = cgroup_id;
   call->file = (__u64)file;
   call->arg = arg;
   call->switches = task->nvcsw;
   call->cmd = cmd;
+  call->comm_hash = comm_hash;
   call->hook = hook;
   call->handler = handler;
   call->active = 1;
@@ -192,7 +197,8 @@ static __always_inline int leave(long ret, __u8 hook, __u8 handler) {
   event->ret = ret;
   event->major = copy.major;
   event->kind = kind;
-  __builtin_memset(event->_pad, 0, sizeof(event->_pad));
+  event->_pad = 0;
+  event->comm_hash = copy.comm_hash;
   bpf_ringbuf_submit(event, 0);
   return 0;
 }

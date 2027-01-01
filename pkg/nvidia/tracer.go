@@ -9,7 +9,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
-	"github.com/jrzayev/kubenpu/pkg/bpfutil"
+	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/modhook"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 )
@@ -18,6 +18,7 @@ type Options struct {
 	ModulePath string
 	Debug      bool
 	KprobeOnly bool
+	Callers    *loader.Callers
 	Changed    func()
 	Snapshot   func() ([]openfiles.Holder, error)
 }
@@ -46,7 +47,11 @@ func New(opts Options) (*Tracer, error) {
 	}
 
 	t := &Tracer{snapshot: opts.Snapshot}
-	if err = spec.LoadAndAssign(&t.objs, bpfutil.LoadOptions(opts.Debug)); err != nil {
+	loadOptions, err := opts.Callers.LoadOptions(spec, opts.Debug)
+	if err != nil {
+		return nil, err
+	}
+	if err = spec.LoadAndAssign(&t.objs, loadOptions); err != nil {
 		return nil, fmt.Errorf("failed to load nvidia maps: %w", err)
 	}
 
@@ -69,6 +74,7 @@ func New(opts Options) (*Tracer, error) {
 
 func (t *Tracer) sharedMaps() map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
+		"callers":          t.objs.Callers,
 		"nvidia_calls":     t.objs.NvidiaCalls,
 		"nvidia_clients":   t.objs.NvidiaClients,
 		"nvidia_config":    t.objs.NvidiaConfig,

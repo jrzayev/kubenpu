@@ -12,6 +12,7 @@ import (
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
 	"github.com/jrzayev/kubenpu/pkg/kfd"
+	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 )
 
@@ -37,7 +38,7 @@ type kfdTrace struct {
 	lastError string
 }
 
-func startKfdTrace(calls *traceAggregator, addresses []string, debug bool) (*kfdTrace, error) {
+func startKfdTrace(calls *traceAggregator, callers *loader.Callers, addresses []string, debug bool) (*kfdTrace, error) {
 	t := newKfdTrace(calls, addresses)
 
 	tracer, err := kfd.New(kfd.Options{
@@ -45,6 +46,7 @@ func startKfdTrace(calls *traceAggregator, addresses []string, debug bool) (*kfd
 		ModulePath: modulePath,
 		Debug:      debug,
 		KprobeOnly: true,
+		Callers:    callers,
 		Changed:    t.addNodes,
 		Snapshot:   func() ([]openfiles.Holder, error) { return nil, nil },
 	})

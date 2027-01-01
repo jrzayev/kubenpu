@@ -36,6 +36,8 @@ const (
 
 	drmCommandBase = 0x40
 	drmCommandEnd  = 0xa0
+
+	unknownComm = "?"
 )
 
 var (
@@ -102,6 +104,7 @@ type traceAggregator struct {
 	counts      map[traceKey]uint64
 	comms       map[uint32]string
 	commOf      func(uint32) string
+	callerOf    func(cgroupID uint64, tgid uint32) (comm, unit string, ok bool)
 	unknownNode uint64
 }
 
@@ -137,7 +140,11 @@ func (a *traceAggregator) add(e loader.Event) {
 		return
 	}
 
-	a.comm(e.TGID)
+	if a.comm(e.TGID) == unknownComm && a.callerOf != nil {
+		if comm, _, found := a.callerOf(e.CgroupID, e.TGID); found {
+			a.comms[e.TGID] = strings.TrimSpace(comm)
+		}
+	}
 
 	nr := e.Cmd & 0xff
 	if dev.address == discovery.NvidiaUvm {
@@ -274,7 +281,7 @@ func countLabel(s deviceSummary, kind hw.Kind, count uint64) string {
 func procComm(tgid uint32) string {
 	data, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(tgid), 10) + "/comm")
 	if err != nil {
-		return "?"
+		return unknownComm
 	}
 	return strings.TrimSpace(string(data))
 }
@@ -359,13 +366,14 @@ func registerTraceDevices(l deviceTracer, a *traceAggregator, devices []discover
 	return nil
 }
 
-func startLoader(a *traceAggregator, devices []discovery.Device, all, debug bool) (*loader.Loader, error) {
+func startLoader(a *traceAggregator, callers *loader.Callers, devices []discovery.Device,
+	all, debug bool) (*loader.Loader, error) {
 	newLoader := loader.NewLoader
 	if all {
 		newLoader = loader.NewTraceLoader
 	}
 
-	l, err := newLoader(debug)
+	l, err := newLoader(callers, debug)
 	if err != nil {
 		return nil, err
 	}
@@ -384,11 +392,26 @@ func startLoader(a *traceAggregator, devices []discovery.Device, all, debug bool
 }
 
 type traceSession struct {
-	calls  *traceAggregator
-	loader *loader.Loader
-	nvidia *nvidiaTrace
-	kfd    *kfdTrace
-	vfio   *vfioTrace
+	calls   *traceAggregator
+	callers *loader.Callers
+	loader  *loader.Loader
+	nvidia  *nvidiaTrace
+	kfd     *kfdTrace
+	vfio    *vfioTrace
+}
+
+func (s *traceSession) keepCallers() error {
+	if s.callers != nil {
+		return nil
+	}
+
+	callers, err := loader.NewCallers()
+	if err != nil {
+		return err
+	}
+	s.callers, s.calls.callerOf = callers, callers.Lookup
+
+	return nil
 }
 
 func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, debug bool) (int, error) {
@@ -399,15 +422,21 @@ func (s *traceSession) start(errOut io.Writer, devices []discovery.Device, all, 
 		start   func(devices []discovery.Device) error
 	}{
 		{"DRM and accel", drmTraceDevices(devices, all), drmHookModules, func(devices []discovery.Device) (err error) {
-			s.loader, err = startLoader(s.calls, devices, all, debug)
+			if err = s.keepCallers(); err == nil {
+				s.loader, err = startLoader(s.calls, s.callers, devices, all, debug)
+			}
 			return err
 		}},
 		{"NVIDIA", nvidiaTraceDevices(devices), nil, func([]discovery.Device) (err error) {
-			s.nvidia, err = startNvidiaTrace(s.calls, debug)
+			if err = s.keepCallers(); err == nil {
+				s.nvidia, err = startNvidiaTrace(s.calls, s.callers, debug)
+			}
 			return err
 		}},
 		{"AMD compute", kfdDevices(discoveryPaths), nil, func([]discovery.Device) (err error) {
-			s.kfd, err = startKfdTrace(s.calls, amdgpuAddresses(devices), debug)
+			if err = s.keepCallers(); err == nil {
+				s.kfd, err = startKfdTrace(s.calls, s.callers, amdgpuAddresses(devices), debug)
+			}
 			return err
 		}},
 		{"VFIO", vfioTraceDevices(devices), vfioHookModules, func(devices []discovery.Device) (err error) {
@@ -618,6 +647,7 @@ func (s *traceSession) close() {
 	if s.loader != nil {
 		_ = s.loader.Close()
 	}
+	_ = s.callers.Close()
 }
 
 func (s *traceSession) print(w io.Writer, duration time.Duration) {

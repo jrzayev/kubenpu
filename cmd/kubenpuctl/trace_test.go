@@ -90,6 +90,36 @@ func TestTraceAggregator(t *testing.T) {
 	}
 }
 
+func TestTraceEndedProgram(t *testing.T) {
+	const (
+		running = 1
+		ended   = 2
+		unseen  = 3
+	)
+
+	a := newTraceAggregator(func(tgid uint32) string {
+		if tgid == running {
+			return "python3"
+		}
+		return unknownComm
+	})
+	a.callerOf = func(cgroupID uint64, tgid uint32) (string, string, bool) {
+		return map[uint32]string{running: "sh", ended: "curl"}[tgid], "llm.service", cgroupID == 7 && tgid != unseen
+	}
+	a.addNode(261, 0, "0000:3b:00.0", "qaic")
+
+	want := map[uint32]string{running: "python3", ended: "curl", unseen: unknownComm}
+	for tgid := range want {
+		a.add(loader.Event{TGID: tgid, CgroupID: 7, Major: 261})
+	}
+
+	for _, row := range a.rows() {
+		if row.Comm != want[row.PID] {
+			t.Errorf("name of process %d = %q, want %q", row.PID, row.Comm, want[row.PID])
+		}
+	}
+}
+
 func TestIoctlLabel(t *testing.T) {
 	tests := []struct {
 		nr   uint32

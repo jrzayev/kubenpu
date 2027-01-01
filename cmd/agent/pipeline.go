@@ -41,6 +41,7 @@ type pipeline struct {
 	devices       map[deviceNode]deviceMeta
 	driverNodes   []*driverNodes
 	collector     *metrics.Collector
+	callerInfo    func(cgroupID uint64, tgid, commHash uint32) (podmap.ContainerInfo, error)
 	containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	podInfo       func(cgroupID uint64) (podmap.ContainerInfo, bool)
 	lookupErrors  *rateLimitedLogger
@@ -80,7 +81,7 @@ func (p *pipeline) device(node deviceNode) (deviceMeta, bool) {
 
 func (p *pipeline) handleIoctl(event loader.Event) {
 	target, ok := p.resolve(deviceNode{major: uint32(event.Major),
-		minor: event.Minor}, event.CgroupID, event.TGID)
+		minor: event.Minor}, event.CgroupID, event.TGID, event.CommHash)
 	if !ok {
 		return
 	}
@@ -100,7 +101,7 @@ func (p *pipeline) handleIoctl(event loader.Event) {
 }
 
 func (p *pipeline) handleJob(event jobtrace.Event) {
-	target, ok := p.resolve(deviceNode{major: event.Major, minor: event.Minor}, event.CgroupID, event.TGID)
+	target, ok := p.resolve(deviceNode{major: event.Major, minor: event.Minor}, event.CgroupID, event.TGID, 0)
 	if !ok {
 		return
 	}
@@ -142,7 +143,7 @@ func (p *pipeline) resolveAccess(event lsm.Event) (metrics.Target, bool) {
 	device, isDevice := p.device(node)
 	pod, isPod := p.podInfo(event.PodCgroupID)
 	if !isDevice || !isPod {
-		return p.resolve(node, event.CgroupID, event.TGID)
+		return p.resolve(node, event.CgroupID, event.TGID, 0)
 	}
 
 	info, err := p.containerInfo(event.CgroupID, event.TGID)
@@ -177,14 +178,14 @@ func accessDenial(event lsm.Event, target metrics.Target, resolved bool, mode st
 		event.TGID, event.Known, mode)
 }
 
-func (p *pipeline) resolve(node deviceNode, cgroupID uint64, tgid uint32) (metrics.Target, bool) {
+func (p *pipeline) resolve(node deviceNode, cgroupID uint64, tgid, commHash uint32) (metrics.Target, bool) {
 	device, ok := p.device(node)
 	if !ok {
 		p.collector.IncEventsDropped(metrics.ReasonDeviceUnknown)
 		return metrics.Target{}, false
 	}
 
-	info, err := p.containerInfo(cgroupID, tgid)
+	info, err := p.callerInfo(cgroupID, tgid, commHash)
 	if err != nil {
 		reason := dropReason(err)
 		p.collector.IncEventsDropped(reason)

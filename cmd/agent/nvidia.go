@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
+	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/metrics"
 	"github.com/jrzayev/kubenpu/pkg/nvidia"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
@@ -145,12 +146,13 @@ func (d *nvidiaDevices) snapshot(debug bool) ([]openfiles.Holder, error) {
 	return openfiles.Snapshot(nodes, debug)
 }
 
-func startNvidia(devices *nvidiaDevices, modulePath string, collector *metrics.Collector,
+func startNvidia(devices *nvidiaDevices, modulePath string, callers *loader.Callers, collector *metrics.Collector,
 	containerInfo func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error),
 	interval time.Duration, debug bool) (*nvidiaMonitor, error) {
 	tracer, err := nvidia.New(nvidia.Options{
 		ModulePath: modulePath,
 		Debug:      debug,
+		Callers:    callers,
 		Changed:    func() { devices.refresh() },
 		Snapshot:   func() ([]openfiles.Holder, error) { return devices.snapshot(debug) },
 	})

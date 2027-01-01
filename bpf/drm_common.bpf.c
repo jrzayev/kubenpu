@@ -4,6 +4,7 @@
 
 #include "vmlinux.h"
 #include "common.h"
+#include "caller.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
@@ -42,7 +43,7 @@ struct call {
   __u16  major;
   __u8   kind;
   __u8   active;
-  __u8   _pad[4];
+  __u32  comm_hash;
 };
 
 struct {
@@ -129,6 +130,7 @@ int BPF_PROG(kubenpu_ioctl, struct file *filp, unsigned int cmd, unsigned long a
   call->minor = minor;
   call->major = major;
   call->kind = kind;
+  call->comm_hash = keep_caller(call->cgroup_id);
   call->active = 1;
   call->start_ns = bpf_ktime_get_ns();
   return 0;
@@ -160,7 +162,8 @@ int BPF_PROG(kubenpu_ioctl_exit, struct file *filp, unsigned int cmd, unsigned l
   event->ret = ret;
   event->major = call->major;
   event->kind = call->kind;
-  __builtin_memset(event->_pad, 0, sizeof(event->_pad));
+  event->_pad = 0;
+  event->comm_hash = call->comm_hash;
   bpf_ringbuf_submit(event, 0);
   return 0;
 }

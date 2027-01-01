@@ -3,12 +3,15 @@ package modhook
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/jrzayev/kubenpu/pkg/bpfutil"
 )
+
+const rodataMap = ".rodata"
 
 type Hook struct {
 	Program string
@@ -94,7 +97,7 @@ func (s *hookSet) close() error {
 
 func (t *Tracer) loadPrograms(hooks []Hook) (map[string]*ebpf.Program, error) {
 	spec := t.spec.Copy()
-	spec.Variables = nil
+	maps.DeleteFunc(spec.Variables, func(_ string, v *ebpf.VariableSpec) bool { return v.SectionName != rodataMap })
 
 	programs := make(map[string]*ebpf.ProgramSpec, len(hooks))
 	for _, h := range hooks {
@@ -110,7 +113,7 @@ func (t *Tracer) loadPrograms(hooks []Hook) (map[string]*ebpf.Program, error) {
 	spec.Programs = programs
 
 	for name := range spec.Maps {
-		if _, ok := t.objects.Maps[name]; !ok {
+		if _, ok := t.objects.Maps[name]; !ok && name != rodataMap {
 			delete(spec.Maps, name)
 		}
 	}

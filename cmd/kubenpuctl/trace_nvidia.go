@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jrzayev/kubenpu/pkg/discovery"
+	"github.com/jrzayev/kubenpu/pkg/loader"
 	"github.com/jrzayev/kubenpu/pkg/nvidia"
 	"github.com/jrzayev/kubenpu/pkg/openfiles"
 )
@@ -33,13 +34,14 @@ func nvidiaTraceDevices(devices []discovery.Device) []discovery.Device {
 	return slices.DeleteFunc(slices.Clone(devices), func(d discovery.Device) bool { return !d.IsNvidia() })
 }
 
-func startNvidiaTrace(calls *traceAggregator, debug bool) (*nvidiaTrace, error) {
+func startNvidiaTrace(calls *traceAggregator, callers *loader.Callers, debug bool) (*nvidiaTrace, error) {
 	t := &nvidiaTrace{calls: calls, memory: make(processMemory[uint32])}
 
 	tracer, err := nvidia.New(nvidia.Options{
 		ModulePath: modulePath,
 		Debug:      debug,
 		KprobeOnly: true,
+		Callers:    callers,
 		Changed:    t.addNodes,
 		Snapshot:   func() ([]openfiles.Holder, error) { return t.snapshot(debug) },
 	})

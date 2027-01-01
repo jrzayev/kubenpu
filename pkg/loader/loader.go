@@ -42,6 +42,7 @@ type Event struct {
 	Ret        int32
 	Major      uint16
 	Kind       uint8
+	CommHash   uint32
 }
 
 type Ioctl struct {
@@ -51,15 +52,15 @@ type Ioctl struct {
 	SizeOffset uint16
 }
 
-func NewLoader(debug bool) (*Loader, error) {
-	return newLoader(debug, false)
+func NewLoader(callers *Callers, debug bool) (*Loader, error) {
+	return newLoader(callers, debug, false)
 }
 
-func NewTraceLoader(debug bool) (*Loader, error) {
-	return newLoader(debug, true)
+func NewTraceLoader(callers *Callers, debug bool) (*Loader, error) {
+	return newLoader(callers, debug, true)
 }
 
-func newLoader(debug, traceAll bool) (*Loader, error) {
+func newLoader(callers *Callers, debug, traceAll bool) (*Loader, error) {
 	err := CheckKernel()
 	if err != nil {
 		return nil, err
@@ -77,17 +78,17 @@ func newLoader(debug, traceAll bool) (*Loader, error) {
 	}
 
 	if traceAll {
-		v, ok := spec.Variables[bpfVarTraceAll]
-		if !ok {
-			return nil, errors.New("trace_all variable not found in bpf spec")
-		}
-
-		if err := v.Set(uint8(1)); err != nil {
-			return nil, fmt.Errorf("failed to set trace_all: %w", err)
+		if err := enable(spec, bpfVarTraceAll); err != nil {
+			return nil, err
 		}
 	}
 
-	if err := spec.LoadAndAssign(&l.bpfObjects, bpfutil.LoadOptions(debug)); err != nil {
+	opts, optsErr := callers.LoadOptions(spec, debug)
+	if optsErr != nil {
+		return nil, optsErr
+	}
+
+	if err := spec.LoadAndAssign(&l.bpfObjects, opts); err != nil {
 		var verifierErr *ebpf.VerifierError
 		if errors.As(err, &verifierErr) {
 			return nil, verifierErr
@@ -244,6 +245,7 @@ func DecodeEvent(sample []byte) (Event, error) {
 		Ret:        raw.Ret,
 		Major:      raw.Major,
 		Kind:       raw.Kind,
+		CommHash:   raw.CommHash,
 	}, nil
 }
 

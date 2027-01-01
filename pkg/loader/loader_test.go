@@ -17,6 +17,8 @@ func TestBPFTypeSizes(t *testing.T) {
 		{"device_key", unsafe.Sizeof(bpfDeviceKey{}), 8},
 		{"ioctl_key", unsafe.Sizeof(bpfIoctlKey{}), 8},
 		{"ioctl_desc", unsafe.Sizeof(bpfIoctlDesc{}), 4},
+		{"caller_key", unsafe.Sizeof(bpfCallerKey{}), 16},
+		{"caller", unsafe.Sizeof(bpfCaller{}), 272},
 	}
 
 	for _, tt := range tests {
@@ -29,6 +31,7 @@ func TestBPFTypeSizes(t *testing.T) {
 func TestDecodeEvent(t *testing.T) {
 	raw := bpfEvent{
 		Timestamp: 1, CgroupId: 2, DurationNs: 3, AllocBytes: 4, Tgid: 5, Cmd: 6, Minor: 255, Ret: -22, Major: 195, Kind: 2,
+		CommHash: 7,
 	}
 	sample := unsafe.Slice((*byte)(unsafe.Pointer(&raw)), unsafe.Sizeof(raw))
 
@@ -38,6 +41,7 @@ func TestDecodeEvent(t *testing.T) {
 	}
 	want := Event{
 		Timestamp: 1, CgroupID: 2, DurationNs: 3, AllocBytes: 4, TGID: 5, Cmd: 6, Minor: 255, Ret: -22, Major: 195, Kind: 2,
+		CommHash: 7,
 	}
 	if got != want {
 		t.Errorf("DecodeEvent() = %+v, want %+v", got, want)
@@ -69,7 +73,7 @@ func TestLoadAndAttach(t *testing.T) {
 		t.Skip("requires root to load eBPF programs")
 	}
 
-	l, loadErr := NewLoader(false)
+	l, loadErr := NewLoader(nil, false)
 	if loadErr != nil {
 		t.Fatalf("NewLoader() error = %v", loadErr)
 	}
@@ -118,7 +122,7 @@ func TestDeviceLimit(t *testing.T) {
 		t.Skip("requires root to load eBPF programs")
 	}
 
-	l, err := NewLoader(false)
+	l, err := NewLoader(nil, false)
 	if err != nil {
 		t.Fatalf("NewLoader() error = %v", err)
 	}

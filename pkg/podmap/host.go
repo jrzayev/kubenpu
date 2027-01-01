@@ -28,12 +28,20 @@ type processKey struct {
 	tgid     uint32
 }
 
+type processEntry struct {
+	cacheEntry
+	commHash uint32
+}
+
+type callerLookup func(cgroupID uint64, tgid uint32) (comm, unit string, ok bool)
+
 type HostMap struct {
 	index    *Index
 	procRoot string
+	callers  callerLookup
 
 	mu        sync.RWMutex
-	cache     map[processKey]cacheEntry
+	cache     map[processKey]processEntry
 	cleanedAt time.Time
 
 	cgroupIndexRebuilds atomic.Uint64
@@ -103,28 +111,26 @@ func processName(procRoot string, tgid uint32) string {
 		return unknownName
 	}
 
-	name := strings.TrimSuffix(string(data), "\n")
+	return labelName(strings.TrimSuffix(string(data), "\n"))
+}
+
+func labelName(name string) string {
 	if name == "" {
 		return unknownName
 	}
 
-	return name
+	return strings.ToValidUTF8(name, "?")
 }
 
-func hostContainerInfo(procRoot, cgroupPath string, tgid uint32) ContainerInfo {
-	name := unitName(unitFromCgroupPath(cgroupPath))
-	if name == "" {
-		name = unknownName
-	}
-
+func hostContainerInfo(cgroupPath, process string) ContainerInfo {
 	return ContainerInfo{
 		Namespace:     "_host",
-		PodName:       name,
-		ContainerName: processName(procRoot, tgid),
+		PodName:       labelName(unitName(unitFromCgroupPath(cgroupPath))),
+		ContainerName: process,
 	}
 }
 
-func NewHostMap(cgroupRoot, procRoot string, interval time.Duration) (*HostMap, error) {
+func NewHostMap(cgroupRoot, procRoot string, interval time.Duration, callers callerLookup) (*HostMap, error) {
 	if cgroupRoot == "" {
 		return nil, errors.New("cgroup root is empty")
 	}
@@ -145,10 +151,19 @@ func NewHostMap(cgroupRoot, procRoot string, interval time.Duration) (*HostMap, 
 	return &HostMap{
 		index:    index,
 		procRoot: procRoot,
+		callers:  callers,
 	}, nil
 }
 
 func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, error) {
+	return h.containerInfo(cgroupID, tgid, 0, nil)
+}
+
+func (h *HostMap) CallerInfo(cgroupID uint64, tgid, commHash uint32) (ContainerInfo, error) {
+	return h.containerInfo(cgroupID, tgid, commHash, h.callers)
+}
+
+func (h *HostMap) containerInfo(cgroupID uint64, tgid, commHash uint32, callers callerLookup) (ContainerInfo, error) {
 	if cgroupID == 0 {
 		return ContainerInfo{}, errors.New("cgroup ID is empty")
 	}
@@ -158,20 +173,54 @@ func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, er
 	entry, ok := h.cache[key]
 	h.mu.RUnlock()
 
+	ok = ok && (commHash == 0 || entry.commHash == commHash)
 	if ok && time.Since(entry.storedAt) < hostCacheTTL {
 		return entry.info, nil
 	}
 
+	cgroupPath, err := h.cgroupPath(cgroupID)
+	if err != nil && !errors.Is(err, ErrNotIndexed) {
+		return ContainerInfo{}, err
+	}
+
+	process := processName(h.procRoot, tgid)
+	if callers != nil && (err != nil || process == unknownName) {
+		if comm, unit, found := callers(cgroupID, tgid); found {
+			if err != nil {
+				cgroupPath, err = unit, nil
+			}
+			if process == unknownName {
+				process = labelName(comm)
+			}
+		}
+	}
+	if err != nil {
+		return ContainerInfo{}, err
+	}
+
+	info := hostContainerInfo(cgroupPath, process)
+	if process == unknownName {
+		if ok {
+			return entry.info, nil
+		}
+		return info, nil
+	}
+	h.store(key, info, commHash)
+
+	return info, nil
+}
+
+func (h *HostMap) cgroupPath(cgroupID uint64) (string, error) {
 	cgroupPath, err := h.index.Lookup(cgroupID)
 
 	if errors.Is(err, ErrNotIndexed) {
 		rebuilt, rerr := h.index.RebuildCgroupIndex(cgroupID)
 		if rerr != nil {
-			return ContainerInfo{}, fmt.Errorf("rebuild cgroup index: %w", rerr)
+			return "", fmt.Errorf("rebuild cgroup index: %w", rerr)
 		}
 
 		if !rebuilt {
-			return ContainerInfo{}, ErrNotIndexed
+			return "", ErrNotIndexed
 		}
 
 		h.cgroupIndexRebuilds.Add(1)
@@ -180,29 +229,20 @@ func (h *HostMap) ContainerInfo(cgroupID uint64, tgid uint32) (ContainerInfo, er
 	}
 
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("lookup cgroup %d: %w", cgroupID, err)
+		return "", fmt.Errorf("lookup cgroup %d: %w", cgroupID, err)
 	}
 
-	info := hostContainerInfo(h.procRoot, cgroupPath, tgid)
-	if info.ContainerName == unknownName {
-		if ok {
-			return entry.info, nil
-		}
-		return info, nil
-	}
-	h.store(key, info)
-
-	return info, nil
+	return cgroupPath, nil
 }
 
-func (h *HostMap) store(key processKey, info ContainerInfo) {
+func (h *HostMap) store(key processKey, info ContainerInfo, commHash uint32) {
 	now := time.Now()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if now.Sub(h.cleanedAt) >= hostCacheTTL {
-		cache := make(map[processKey]cacheEntry)
+		cache := make(map[processKey]processEntry)
 		for process, entry := range h.cache {
 			if now.Sub(entry.storedAt) < hostCacheTTL {
 				cache[process] = entry
@@ -211,10 +251,10 @@ func (h *HostMap) store(key processKey, info ContainerInfo) {
 		h.cache, h.cleanedAt = cache, now
 	}
 	if len(h.cache) >= hostCacheLimit {
-		h.cache = make(map[processKey]cacheEntry)
+		h.cache = make(map[processKey]processEntry)
 	}
 
-	h.cache[key] = cacheEntry{info: info, storedAt: now}
+	h.cache[key] = processEntry{cacheEntry: cacheEntry{info: info, storedAt: now}, commHash: commHash}
 }
 
 func (h *HostMap) CgroupIndexRebuilds() uint64 {
@@ -263,13 +303,7 @@ func (h *HostMap) ListContainers() (map[ContainerInfo]struct{}, error) {
 			continue
 		}
 
-		info := hostContainerInfo(
-			h.procRoot,
-			processCgroup,
-			uint32(pid),
-		)
-
-		containers[info] = struct{}{}
+		containers[hostContainerInfo(processCgroup, processName(h.procRoot, uint32(pid)))] = struct{}{}
 	}
 
 	return containers, nil

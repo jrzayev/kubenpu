@@ -69,6 +69,7 @@ type bpfNvidiaProcess struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
+	bpfMapCallers                    = "callers"
 	bpfMapNvidiaCalls                = "nvidia_calls"
 	bpfMapNvidiaClients              = "nvidia_clients"
 	bpfMapNvidiaConfig               = "nvidia_config"
@@ -88,6 +89,7 @@ const (
 	bpfProgKubenpuNvidiaUvmFexit     = "kubenpu_nvidia_uvm_fexit"
 	bpfProgKubenpuNvidiaUvmKprobe    = "kubenpu_nvidia_uvm_kprobe"
 	bpfProgKubenpuNvidiaUvmKretprobe = "kubenpu_nvidia_uvm_kretprobe"
+	bpfVarKeepCallers                = "keep_callers"
 	bpfVarUnusedEvent                = "unused_event"
 )
 
@@ -150,6 +152,7 @@ type bpfProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
+	Callers         *ebpf.MapSpec `ebpf:"callers"`
 	NvidiaCalls     *ebpf.MapSpec `ebpf:"nvidia_calls"`
 	NvidiaClients   *ebpf.MapSpec `ebpf:"nvidia_clients"`
 	NvidiaConfig    *ebpf.MapSpec `ebpf:"nvidia_config"`
@@ -164,6 +167,7 @@ type bpfMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfVariableSpecs struct {
+	KeepCallers *ebpf.VariableSpec `ebpf:"keep_callers"`
 	UnusedEvent *ebpf.VariableSpec `ebpf:"unused_event"`
 }
 
@@ -187,6 +191,7 @@ func (o *bpfObjects) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
+	Callers         *ebpf.Map `ebpf:"callers"`
 	NvidiaCalls     *ebpf.Map `ebpf:"nvidia_calls"`
 	NvidiaClients   *ebpf.Map `ebpf:"nvidia_clients"`
 	NvidiaConfig    *ebpf.Map `ebpf:"nvidia_config"`
@@ -199,6 +204,7 @@ type bpfMaps struct {
 
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
+		m.Callers,
 		m.NvidiaCalls,
 		m.NvidiaClients,
 		m.NvidiaConfig,
@@ -214,6 +220,7 @@ func (m *bpfMaps) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfVariables struct {
+	KeepCallers *ebpf.Variable `ebpf:"keep_callers"`
 	UnusedEvent *ebpf.Variable `ebpf:"unused_event"`
 }
 

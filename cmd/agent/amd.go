@@ -45,6 +45,7 @@ type amdMonitor struct {
 	collector   *metrics.Collector
 	deviceStats *deviceStatsReader
 	modulePath  string
+	callers     *loader.Callers
 	debug       bool
 	errors      *rateLimitedLogger
 
@@ -171,6 +172,7 @@ func (a *agent) startAmd() *amdMonitor {
 		collector:   a.collector,
 		deviceStats: a.deviceStats,
 		modulePath:  a.config.SysfsModulePath,
+		callers:     a.callers,
 		debug:       a.debug,
 		errors:      newRateLimitedLogger(errorLogInterval),
 		known:       maps.Clone(a.nodes),
@@ -223,6 +225,7 @@ func (m *amdMonitor) startTracer() bool {
 		Path:       m.devices.paths.SysfsKfdPath,
 		ModulePath: m.modulePath,
 		Debug:      m.debug,
+		Callers:    m.callers,
 		Changed:    func() { m.devices.refresh() },
 		Snapshot:   func() ([]openfiles.Holder, error) { return m.devices.snapshot(m.debug) },
 	})
@@ -289,7 +292,7 @@ func (m *amdMonitor) traceNewGPUs() error {
 }
 
 func (m *amdMonitor) startLoader() error {
-	l, err := loader.NewLoader(m.debug)
+	l, err := loader.NewLoader(m.callers, m.debug)
 	if err != nil {
 		return err
 	}

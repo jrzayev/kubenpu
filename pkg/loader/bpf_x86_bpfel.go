@@ -24,7 +24,20 @@ type bpfCall struct {
 	Major      uint16
 	Kind       uint8
 	Active     uint8
-	Pad        [4]uint8
+	CommHash   uint32
+}
+
+type bpfCaller struct {
+	_    structs.HostLayout
+	Comm [2]uint64
+	Unit [256]uint8
+}
+
+type bpfCallerKey struct {
+	_        structs.HostLayout
+	CgroupId uint64
+	Tgid     uint32
+	Pad      uint32
 }
 
 type bpfDeviceKey struct {
@@ -45,7 +58,8 @@ type bpfEvent struct {
 	Ret        int32
 	Major      uint16
 	Kind       uint8
-	Pad        [5]uint8
+	Pad        uint8
+	CommHash   uint32
 }
 
 type bpfIoctlDesc struct {
@@ -65,6 +79,7 @@ type bpfIoctlKey struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
+	bpfMapCallers           = "callers"
 	bpfMapDevices           = "devices"
 	bpfMapDropped           = "dropped"
 	bpfMapEvents            = "events"
@@ -72,6 +87,7 @@ const (
 	bpfMapIoctls            = "ioctls"
 	bpfProgKubenpuIoctl     = "kubenpu_ioctl"
 	bpfProgKubenpuIoctlExit = "kubenpu_ioctl_exit"
+	bpfVarKeepCallers       = "keep_callers"
 	bpfVarTraceAll          = "trace_all"
 	bpfVarUnusedEvent       = "unused_event"
 )
@@ -126,6 +142,7 @@ type bpfProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
+	Callers  *ebpf.MapSpec `ebpf:"callers"`
 	Devices  *ebpf.MapSpec `ebpf:"devices"`
 	Dropped  *ebpf.MapSpec `ebpf:"dropped"`
 	Events   *ebpf.MapSpec `ebpf:"events"`
@@ -137,6 +154,7 @@ type bpfMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfVariableSpecs struct {
+	KeepCallers *ebpf.VariableSpec `ebpf:"keep_callers"`
 	TraceAll    *ebpf.VariableSpec `ebpf:"trace_all"`
 	UnusedEvent *ebpf.VariableSpec `ebpf:"unused_event"`
 }
@@ -161,6 +179,7 @@ func (o *bpfObjects) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
+	Callers  *ebpf.Map `ebpf:"callers"`
 	Devices  *ebpf.Map `ebpf:"devices"`
 	Dropped  *ebpf.Map `ebpf:"dropped"`
 	Events   *ebpf.Map `ebpf:"events"`
@@ -170,6 +189,7 @@ type bpfMaps struct {
 
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
+		m.Callers,
 		m.Devices,
 		m.Dropped,
 		m.Events,
@@ -182,6 +202,7 @@ func (m *bpfMaps) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfVariables struct {
+	KeepCallers *ebpf.Variable `ebpf:"keep_callers"`
 	TraceAll    *ebpf.Variable `ebpf:"trace_all"`
 	UnusedEvent *ebpf.Variable `ebpf:"unused_event"`
 }

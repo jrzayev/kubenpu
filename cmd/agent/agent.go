@@ -60,12 +60,14 @@ type agent struct {
 	deviceStats *deviceStatsReader
 	newDevices  *newDevices
 
-	loader *loader.Loader
-	jobs   []*jobtrace.Tracer
-	access *accessControl
-	nvidia *nvidiaMonitor
-	amd    *amdMonitor
+	callers *loader.Callers
+	loader  *loader.Loader
+	jobs    []*jobtrace.Tracer
+	access  *accessControl
+	nvidia  *nvidiaMonitor
+	amd     *amdMonitor
 
+	callerInfo     func(cgroupID uint64, tgid, commHash uint32) (podmap.ContainerInfo, error)
 	containerInfo  func(cgroupID uint64, tgid uint32) (podmap.ContainerInfo, error)
 	listContainers func() (map[podmap.ContainerInfo]struct{}, error)
 
@@ -225,12 +227,34 @@ func (a *agent) allNodes() map[deviceNode]deviceMeta {
 	return nodes
 }
 
+func (a *agent) keepCallers() error {
+	if err := loader.CheckKernel(); err != nil {
+		return err
+	}
+
+	callers, err := loader.NewCallers()
+	if err != nil {
+		return err
+	}
+
+	a.callers = callers
+	a.closers = append(a.closers, callers.Close)
+
+	return nil
+}
+
 func (a *agent) loadPrograms() error {
+	if a.mode == modeHost {
+		if err := a.keepCallers(); err != nil {
+			return err
+		}
+	}
+
 	if len(a.drmDevices) == 0 && (len(a.devices) > 0 || len(a.driverNodes) > 0) {
 		return loader.CheckKernel()
 	}
 
-	l, err := loader.NewLoader(a.debug)
+	l, err := loader.NewLoader(a.callers, a.debug)
 	if err != nil {
 		return err
 	}
@@ -342,11 +366,12 @@ func (a *agent) traceJobs() {
 
 func (a *agent) openContainerMap() error {
 	if a.mode == modeHost {
-		h, err := podmap.NewHostMap(a.config.CgroupRootPath, "/proc", a.config.Interval)
+		h, err := podmap.NewHostMap(a.config.CgroupRootPath, "/proc", a.config.Interval, a.callers.Lookup)
 		if err != nil {
 			return err
 		}
 
+		a.callerInfo = h.CallerInfo
 		a.containerInfo = h.ContainerInfo
 		a.listContainers = h.ListContainers
 		a.collector.SetCgroupIndexRebuildsSource(h.CgroupIndexRebuilds)
@@ -365,6 +390,9 @@ func (a *agent) openContainerMap() error {
 		return err
 	}
 
+	a.callerInfo = func(cgroupID uint64, _, _ uint32) (podmap.ContainerInfo, error) {
+		return p.ContainerInfo(cgroupID)
+	}
 	a.containerInfo = func(cgroupID uint64, _ uint32) (podmap.ContainerInfo, error) {
 		return p.ContainerInfo(cgroupID)
 	}
@@ -404,7 +432,7 @@ func (a *agent) traceNvidia() error {
 		return nil
 	}
 
-	monitor, err := startNvidia(a.nvidiaNodes, a.config.SysfsModulePath, a.collector, a.containerInfo,
+	monitor, err := startNvidia(a.nvidiaNodes, a.config.SysfsModulePath, a.callers, a.collector, a.containerInfo,
 		a.config.Interval, a.debug)
 	if err != nil {
 		log.Printf("nvidia: hooks not attached, NVIDIA devices are not traced: %v", err)
