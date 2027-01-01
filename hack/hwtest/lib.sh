@@ -49,6 +49,7 @@ pod_command=()
 pod_environment=()
 device_files=()
 lsm_modes=(enforce)
+kernel_log=(journalctl -k -o short-iso --no-pager -n 2000)
 
 save() {
   printf '%s\n' "$2" > "$state/value-$1"
@@ -105,7 +106,8 @@ prepare_redaction() {
     sed 's/[^[:alnum:]_ :-]/./g; s/.*/s\/&\/<hidden>\/gI/' > "$state/redact.new"
 
   cat >> "$state/redact.new" << 'PATTERNS'
-s/\b1\.20\.2\.([0-9])\b/1.20.2.\x01\1/g
+s/\b1\.(1[0-9]|2[0-9])\.([0-9]{1,2})\.([0-9]{1,2})\b/1.\1.\2.\x01\3/g
+s/\b(sha256 [0-9a-f]{16})([0-9a-f]{16})([0-9a-f]{16})([0-9a-f]{16})\b/\1\x01\2\x01\3\x01\4/g
 s/GPU-[0-9a-f-]{8,}/<gpu>/gI
 s/\b[0-9a-f]{8}([-_][0-9a-f]{4}){3}[-_][0-9a-f]{12}\b/<id>/gI
 s/\b(ya29\.|dop_v1_|gh[a-z]_|github_pat_|AIza|eyJ|K10)[A-Za-z0-9._:-]{8,}/<token>/g
@@ -241,7 +243,7 @@ save_logs() {
   keep_log k3s.log journalctl -u k3s -o short-iso --no-pager -n 5000
   keep_log test.log journalctl -u "$service" -o short-iso --no-pager -n 5000
   keep_log workers.log journalctl -u 'hwtest-*' -o short-iso --no-pager -n 1000
-  keep_log kernel.log journalctl -k -o short-iso --no-pager -n 2000
+  keep_log kernel.log "${kernel_log[@]}"
   for file in "$state"/*.log; do
     [[ ! -e $file || $file == */agent.log ]] || keep_log "$(basename "$file")" cat "$file"
   done

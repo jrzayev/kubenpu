@@ -23,6 +23,11 @@ TIMER
 systemctl daemon-reload
 systemctl enable --now self-destruct.timer
 
+cat > /etc/modprobe.d/kubenpu-hwtest.conf << OPTIONS
+options mhi dyndbg=+p
+options qaic dyndbg="+p; file qaic_timesync.c -p"
+OPTIONS
+
 export DEBIAN_FRONTEND=noninteractive
 install_packages() {
   for _ in 1 2 3 4 5; do
@@ -38,5 +43,7 @@ if [ "$(printf '%s\n' 6.10 "$(uname -r)" | sort -V | head -n 1)" != 6.10 ]; then
   exit
 fi
 modinfo qaic > /dev/null 2>&1 || install_packages "linux-modules-extra-$(uname -r)"
+%{ if reload_driver ~}
 modprobe -r qaic
 modprobe qaic
+%{ endif ~}

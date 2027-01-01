@@ -18,6 +18,10 @@ minutes=120
 patience=15
 output=$HOME/kubenpu-hwtest
 only=
+firmware=
+firmware_path=usr/lib/firmware/qcom/aic100
+firmware_files=(sbl.bin fw1.bin fw2.bin fw5.bin fw9.bin fw10.bin)
+image=
 machine=${1:-}
 variables=()
 service_environment=()
@@ -63,6 +67,9 @@ usage: hack/hwtest/run.sh tpu|l4|amd|qualcomm [options]
   --patience MINUTES  stop waiting when the machine does not answer for this time, default 15
   --output DIRECTORY  directory for the reports, default ~/kubenpu-hwtest
   --only nvdriver     l4: run only the nvdriver parts, without k3s, the LLM and the BPF LSM
+  --firmware FILE     qualcomm: use the firmware of the cards from this tar.gz, it needs $firmware_path/
+                      with ${firmware_files[*]}, the machine restarts once before the test
+  --sdk-image IMAGE   qualcomm: image with the Qualcomm SDK, default ghcr.io/quic/cloud_ai_inference_ubuntu24:1.20.2.0
 USAGE
 
   if [[ -n $directory ]]; then
@@ -107,6 +114,11 @@ read_options() {
       --patience) patience=$2 ;;
       --output) output=$2 ;;
       --only) only=$2 ;;
+      --firmware | --sdk-image)
+        [[ -n $2 ]] || die "$1 needs a value"
+        [[ $1 != --firmware ]] || firmware=$2
+        [[ $1 != --sdk-image ]] || image=$2
+        ;;
       *)
         if ! variable_names | grep -x -- "$name" > /dev/null; then
           usage >&2
@@ -123,6 +135,7 @@ read_options() {
     [[ -z ${!environment:-} ]] || variables+=(-var "$name=${!environment}")
   done < <(variable_names)
   variables+=("${options[@]}")
+  [[ -z $firmware ]] || variables+=(-var reload_driver=false)
 
   for name in PATH GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CONFIG AWS_PROFILE AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE \
     TF_CLI_CONFIG_FILE TF_DATA_DIR TF_WORKSPACE \
@@ -133,6 +146,8 @@ read_options() {
   [[ $port$minutes$patience =~ ^[0-9]+$ ]] || die '--port, --minutes and --patience are numbers'
   ((minutes >= 30)) || die '--minutes must be 30 or more'
   [[ -z $only || $machine-$only == l4-nvdriver ]] || die '--only works only as: run.sh l4 --only nvdriver'
+  [[ $machine == qualcomm || -z $firmware$image ]] || die '--firmware and --sdk-image work only with qualcomm'
+  [[ -z $image || $image =~ ^[a-z0-9]([a-z0-9./_-]|:[0-9]+/)*:[A-Za-z0-9_.-]+$ ]] || die "$image is not the name of an image with a tag"
 }
 
 tf() {
@@ -234,6 +249,28 @@ check_laptop() {
   fi
 }
 
+unpack_firmware() {
+  local name pattern list members=() directory=$results/firmware/$firmware_path
+
+  [[ -f $firmware && -r $firmware ]] || die "the firmware $firmware is not a file that can be read"
+  list=$(LC_ALL=C tar --numeric-owner -tvPzf "$firmware" 2> "$results/firmware.log") || die "$firmware is not a complete tar.gz, see $results/firmware.log"
+  for name in "${firmware_files[@]}"; do
+    pattern="^[-h]([^ ]+ +){5}([./]*$firmware_path/$name)( link to (.+))?\$"
+    [[ $(grep -E "$pattern" <<< "$list" | tail -n 1) =~ $pattern ]] || die "the file $firmware_path/$name is missing in $firmware"
+    members+=("${BASH_REMATCH[2]}" "${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}")
+  done
+  mapfile -t members < <(printf '%s\n' "${members[@]}" | sort -u)
+
+  mkdir -p "$results/firmware"
+  tar -xzf "$firmware" -C "$results/firmware" --no-same-owner -- "${members[@]}" 2> "$results/firmware.log" ||
+    die "$firmware cannot be unpacked, see $results/firmware.log"
+  for name in "${firmware_files[@]}"; do
+    [[ -s $directory/$name && -f $directory/$name && ! -L $directory/$name ]] || die "$firmware_path/$name in $firmware is empty or not a file"
+  done
+  (cd "$directory" && sha256sum "${firmware_files[@]}") > "$results/firmware.sha256" || die 'the firmware cannot be read'
+  echo "The firmware is complete: ${firmware_files[*]}"
+}
+
 cloud_values() {
   tf init -input=false -no-color > "$results/init.log" 2>&1 || die "terraform init failed, see $results/init.log"
   case $machine in
@@ -274,7 +311,7 @@ save_image() {
 copy_from_image() {
   local container
 
-  "${docker_build[@]}" -t "kubenpu-hwtest-$1:hwtest" -f "$source/hack/hwtest/Dockerfile" --target "$1" "$source" &&
+  "${docker_build[@]}" "${@:4}" -t "kubenpu-hwtest-$1:hwtest" -f "$source/hack/hwtest/Dockerfile" --target "$1" "$source" &&
     container=$(docker create --platform linux/amd64 "kubenpu-hwtest-$1:hwtest" none) &&
     mkdir -p "$3" && docker cp "$container:$2/." "$3" && docker rm "$container" > /dev/null
 }
@@ -300,7 +337,7 @@ build() {
   git -C "$repo" archive HEAD | tar -x -C "$source" || return 1
 
   copy_from_image binaries /out "$bundle/bin" || return 1
-  [[ $machine != qualcomm ]] || copy_from_image model /model "$bundle/model" || return 1
+  [[ $machine != qualcomm ]] || copy_from_image model /model "$bundle/model" ${image:+--build-arg "QUALCOMM_IMAGE=$image"} || return 1
   [[ -n $only ]] || build_cluster || return 1
   chmod 755 "$bundle"/bin/* && cp -R "$source/hack/hwtest" "$bundle/hwtest" &&
     tar -cf "$results/bundle.tar" -C "$bundle" . || return 1
@@ -465,8 +502,47 @@ HWTEST_RUN=$run
 HWTEST_COMMIT=$commit
 HWTEST_DEADLINE=$((deadline - 600))
 HWTEST_ONLY=$only
+HWTEST_IMAGE=$image
 SETTINGS
   keep_trying 20 send_part "$sum" 2>> "$results/ssh.log" && keep_trying 5 unpack "$sum" 2>> "$results/ssh.log"
+}
+
+cloud_init_ended() {
+  on_machine 'timeout 60 cloud-init status --wait > /dev/null 2>&1; (($? != 124))' < /dev/null
+}
+
+send_firmware() {
+  local directory=/lib/firmware/updates/qcom/aic100
+
+  tar -C "$results/firmware/$firmware_path" --hard-dereference --owner=0 --group=0 --mode=644 -cf - "${firmware_files[@]}" |
+    on_machine "rm -rf $directory && mkdir -p $directory && tar --no-same-owner -xf - -C $directory" &&
+    on_machine "cd $directory && sha256sum --check --strict --quiet" < "$results/firmware.sha256" >&2
+}
+
+read_boot() {
+  boot=$(on_machine 'cat /proc/sys/kernel/random/boot_id' < /dev/null)
+}
+
+restart_once() {
+  on_machine "[[ \$(cat /proc/sys/kernel/random/boot_id) != $boot ]] || { systemctl disable $service; systemctl reboot; exit 1; }" < /dev/null
+}
+
+install_firmware() {
+  local boot
+
+  [[ -n $firmware ]] || return 0
+  say 'Installing the firmware'
+  problem="the setup of the machine does not end, see $results/ssh.log"
+  keep_trying 15 cloud_init_ended || return
+  problem="the firmware cannot be copied to the machine, see $results/ssh.log"
+  keep_trying 5 send_firmware && keep_trying 5 read_boot || return
+  echo 'The firmware is on the machine, the checksums are correct. The machine restarts once before the test.'
+  problem="the machine does not come back after the restart for the firmware, see $results/ssh.log"
+  keep_trying "$patience" restart_once || return
+  problem='the timer that deletes the machine is not active after the restart for the firmware'
+  on_machine 'systemctl is-active --quiet self-destruct.timer' < /dev/null || return
+  problem=
+  echo 'The machine is back.'
 }
 
 start_test() {
@@ -560,7 +636,7 @@ leave() {
   local code=$?
 
   [[ -z $tunnel ]] || kill "$tunnel" 2> /dev/null
-  [[ -z ${results:-} ]] || rm -rf "$results/source" "$results/bundle" "$results/bundle.tar" "$results/answer"
+  [[ -z ${results:-} ]] || rm -rf "$results/source" "$results/bundle" "$results/bundle.tar" "$results/answer" "$results/firmware"
   if [[ $timer == yes ]]; then
     printf '\nATTENTION: the machine can still exist and cost money.\n'
     if timer_works; then
@@ -678,8 +754,8 @@ test_machine() {
   else
     [[ -e $results/bundle.tar ]] || build_or_stop
     say 'Copying the files to the machine'
-    if ! send || ! keep_trying 5 start_test 2>> "$results/ssh.log"; then
-      problem="the test cannot be started, see $results/ssh.log"
+    if ! send || ! install_firmware 2>> "$results/ssh.log" || ! keep_trying 5 start_test 2>> "$results/ssh.log"; then
+      problem=${problem:-the test cannot be started, see $results/ssh.log}
       return
     fi
     say 'The test is running'
@@ -717,6 +793,7 @@ main() {
   results=$output/$machine-$run
   report=$results/report-$run.txt
   mkdir -p "$results"
+  [[ -z $firmware ]] || unpack_firmware
 
   say 'Checking Terraform and the cloud'
   cloud_values
