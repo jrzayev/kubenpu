@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -27,6 +29,16 @@ func (f *fakeRuntime) Version(context.Context, *runtime.VersionRequest) (*runtim
 
 func (f *fakeRuntime) ListContainers(context.Context, *runtime.ListContainersRequest) (*runtime.ListContainersResponse, error) {
 	return &runtime.ListContainersResponse{Containers: f.containers}, nil
+}
+
+func (f *fakeRuntime) ContainerStatus(_ context.Context, r *runtime.ContainerStatusRequest) (*runtime.ContainerStatusResponse, error) {
+	for _, container := range f.containers {
+		if container.Id == r.ContainerId {
+			return &runtime.ContainerStatusResponse{Status: &runtime.ContainerStatus{Id: container.Id, Labels: container.Labels}}, nil
+		}
+	}
+
+	return nil, status.Error(codes.NotFound, r.ContainerId)
 }
 
 func (f *fakeRuntime) ListPodSandbox(context.Context, *runtime.ListPodSandboxRequest) (*runtime.ListPodSandboxResponse, error) {

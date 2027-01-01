@@ -30,6 +30,7 @@ type bpfModuleSettings struct {
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	bpfMapCallers                = "callers"
+	bpfMapCgroupPaths            = "cgroup_paths"
 	bpfMapKfdCalls               = "kfd_calls"
 	bpfMapKfdConfig              = "kfd_config"
 	bpfMapKfdCounters            = "kfd_counters"
@@ -40,6 +41,7 @@ const (
 	bpfProgKubenpuKfdKprobe      = "kubenpu_kfd_kprobe"
 	bpfProgKubenpuKfdKretprobe   = "kubenpu_kfd_kretprobe"
 	bpfProgKubenpuKfdProcessExit = "kubenpu_kfd_process_exit"
+	bpfVarCgroupRoot             = "cgroup_root"
 	bpfVarKeepCallers            = "keep_callers"
 	bpfVarUnusedEvent            = "unused_event"
 )
@@ -98,6 +100,7 @@ type bpfProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
 	Callers      *ebpf.MapSpec `ebpf:"callers"`
+	CgroupPaths  *ebpf.MapSpec `ebpf:"cgroup_paths"`
 	KfdCalls     *ebpf.MapSpec `ebpf:"kfd_calls"`
 	KfdConfig    *ebpf.MapSpec `ebpf:"kfd_config"`
 	KfdCounters  *ebpf.MapSpec `ebpf:"kfd_counters"`
@@ -109,6 +112,7 @@ type bpfMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfVariableSpecs struct {
+	CgroupRoot  *ebpf.VariableSpec `ebpf:"cgroup_root"`
 	KeepCallers *ebpf.VariableSpec `ebpf:"keep_callers"`
 	UnusedEvent *ebpf.VariableSpec `ebpf:"unused_event"`
 }
@@ -134,6 +138,7 @@ func (o *bpfObjects) Close() error {
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
 	Callers      *ebpf.Map `ebpf:"callers"`
+	CgroupPaths  *ebpf.Map `ebpf:"cgroup_paths"`
 	KfdCalls     *ebpf.Map `ebpf:"kfd_calls"`
 	KfdConfig    *ebpf.Map `ebpf:"kfd_config"`
 	KfdCounters  *ebpf.Map `ebpf:"kfd_counters"`
@@ -144,6 +149,7 @@ type bpfMaps struct {
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
 		m.Callers,
+		m.CgroupPaths,
 		m.KfdCalls,
 		m.KfdConfig,
 		m.KfdCounters,
@@ -156,6 +162,7 @@ func (m *bpfMaps) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfVariables struct {
+	CgroupRoot  *ebpf.Variable `ebpf:"cgroup_root"`
 	KeepCallers *ebpf.Variable `ebpf:"keep_callers"`
 	UnusedEvent *ebpf.Variable `ebpf:"unused_event"`
 }

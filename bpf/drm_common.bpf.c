@@ -123,14 +123,16 @@ int BPF_PROG(kubenpu_ioctl, struct file *filp, unsigned int cmd, unsigned long a
     return 0;
   }
 
+  __u64 cgroup_id = bpf_get_current_cgroup_id();
+
   call->timestamp = bpf_ktime_get_tai_ns();
-  call->cgroup_id = bpf_get_current_cgroup_id();
+  call->comm_hash = keep_caller(cgroup_id, call->cgroup_id);
+  call->cgroup_id = cgroup_id;
   call->alloc_bytes = alloc_bytes;
   call->cmd = cmd;
   call->minor = minor;
   call->major = major;
   call->kind = kind;
-  call->comm_hash = keep_caller(call->cgroup_id);
   call->active = 1;
   call->start_ns = bpf_ktime_get_ns();
   return 0;

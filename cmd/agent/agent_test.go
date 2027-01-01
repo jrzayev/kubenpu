@@ -84,20 +84,36 @@ func TestCloseRunsInReverseOrder(t *testing.T) {
 	}
 }
 
-func TestCallersOnlyInHostMode(t *testing.T) {
+func TestKeepCallers(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root to create eBPF maps")
 	}
 
-	for mode, want := range map[string]bool{modeHost: true, modeK8s: false} {
-		a := &agent{mode: mode, devices: []discovery.Device{{DriverName: "nvidia"}}}
-		if err := a.loadPrograms(); err != nil {
-			t.Fatalf("%s: loadPrograms() error = %v", mode, err)
-		}
-		if got := a.callers != nil; got != want {
-			t.Errorf("%s: callers are kept: %v, want %v", mode, got, want)
-		}
-		a.close()
+	tests := []struct {
+		name       string
+		mode       string
+		cgroupRoot string
+		kept       bool
+	}{
+		{"host", modeHost, t.TempDir(), true},
+		{"host without a cgroup root", modeHost, "/missing", true},
+		{"kubernetes", modeK8s, t.TempDir(), true},
+		{"kubernetes without a cgroup root", modeK8s, "/missing", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &agent{
+				mode:    tt.mode,
+				config:  config.Config{CgroupRootPath: tt.cgroupRoot},
+				devices: []discovery.Device{{DriverName: "nvidia"}},
+			}
+			defer a.close()
+
+			if err := a.loadPrograms(); err != nil || (a.callers != nil) != tt.kept {
+				t.Errorf("loadPrograms() error = %v, callers %v, want a map: %v", err, a.callers, tt.kept)
+			}
+		})
 	}
 }
 

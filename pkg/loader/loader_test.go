@@ -19,6 +19,7 @@ func TestBPFTypeSizes(t *testing.T) {
 		{"ioctl_desc", unsafe.Sizeof(bpfIoctlDesc{}), 4},
 		{"caller_key", unsafe.Sizeof(bpfCallerKey{}), 16},
 		{"caller", unsafe.Sizeof(bpfCaller{}), 272},
+		{"cgroup_path", unsafe.Sizeof(bpfCgroupPath{}), 772},
 	}
 
 	for _, tt := range tests {

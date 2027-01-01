@@ -101,6 +101,7 @@ func New(opts Options) (*Tracer, error) {
 func (t *Tracer) sharedMaps() map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		"callers":       t.objs.Callers,
+		"cgroup_paths":  t.objs.CgroupPaths,
 		"kfd_calls":     t.objs.KfdCalls,
 		"kfd_config":    t.objs.KfdConfig,
 		"kfd_counters":  t.objs.KfdCounters,

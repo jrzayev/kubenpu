@@ -243,7 +243,7 @@ func TestEqualCallsAfterSwitch(t *testing.T) {
 	check("switched back to kprobe", modhook.HookKprobe, calls, calls)
 }
 
-func TestCallerNames(t *testing.T) {
+func TestCallers(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root to load eBPF programs")
 	}
@@ -257,7 +257,11 @@ func TestCallerNames(t *testing.T) {
 		t.Fatalf("Open() error = %v", err)
 	}
 	defer file.Close()
-	name, err := os.ReadFile("/proc/self/comm")
+	ownName, err := os.ReadFile("/proc/self/comm")
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	ownCgroup, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
@@ -269,19 +273,26 @@ func TestCallerNames(t *testing.T) {
 		Handlers: []modhook.Handler{{Ioctl: "random_ioctl", Program: "kubenpu_kfd"}},
 	}}
 
-	callers, err := loader.NewCallers()
+	names, err := loader.NewCallers()
 	if err != nil {
 		t.Fatalf("NewCallers() error = %v", err)
 	}
-	defer callers.Close()
+	defer names.Close()
+	paths, err := loader.NewCgroupPaths("/sys/fs/cgroup")
+	if err != nil {
+		t.Fatalf("NewCgroupPaths() error = %v", err)
+	}
+	defer paths.Close()
 
 	tests := []struct {
 		name       string
 		kprobeOnly bool
 		callers    *loader.Callers
 	}{
-		{"fentry", false, callers},
-		{"kprobe", true, callers},
+		{"fentry with names", false, names},
+		{"kprobe with names", true, names},
+		{"fentry with cgroup paths", false, paths},
+		{"kprobe with cgroup paths", true, paths},
 		{"fentry without the map", false, nil},
 		{"kprobe without the map", true, nil},
 	}
@@ -318,13 +329,20 @@ func TestCallerNames(t *testing.T) {
 				t.Fatalf("ReadEvent() error = %v", err)
 			}
 
-			kept := tt.callers != nil
-			comm, _, ok := tt.callers.Lookup(event.CgroupID, event.TGID)
-			if ok != kept || (kept && comm != strings.TrimSpace(string(name))) {
-				t.Errorf("Lookup() = %q, %v, want %q, %v", comm, ok, name, kept)
+			wantComm, wantPath := "", ""
+			switch tt.callers {
+			case names:
+				wantComm = strings.TrimSpace(string(ownName))
+			case paths:
+				wantPath = strings.TrimPrefix(strings.TrimSpace(string(ownCgroup)), "0::/")
 			}
-			if got := event.CommHash != 0; got != kept {
-				t.Errorf("CommHash = %#x, want a hash: %v", event.CommHash, kept)
+			comm, _, _ := tt.callers.Lookup(event.CgroupID, event.TGID)
+			cgroup, _ := tt.callers.CgroupPath(event.CgroupID)
+			if comm != wantComm || cgroup != wantPath {
+				t.Errorf("kept name %q and cgroup %q, want %q and %q", comm, cgroup, wantComm, wantPath)
+			}
+			if got := event.CommHash != 0; got != (wantComm != "") {
+				t.Errorf("CommHash = %#x, want a hash: %v", event.CommHash, wantComm != "")
 			}
 		})
 	}

@@ -4,7 +4,8 @@
 #include <bpf/bpf_helpers.h>
 
 #define MAX_CGROUP_DEPTH	32
-#define MAX_UNIT_LEN	256
+#define MAX_NAME_LEN	256
+#define MAX_PATH_LEN	768
 #define FIELD_EXISTS	2
 #define HASH_FACTOR	0x9E3779B97F4A7C15ULL
 
@@ -15,6 +16,7 @@
 })
 
 const volatile __u8 keep_callers = 0;
+const volatile __u64 cgroup_root = 0;
 
 struct caller_key {
   __u64  cgroup_id;
@@ -24,7 +26,12 @@ struct caller_key {
 
 struct caller {
   __u64  comm[2];
-  __u8   unit[MAX_UNIT_LEN];
+  __u8   unit[MAX_NAME_LEN];
+};
+
+struct cgroup_path {
+  __u32  size;
+  __u8   names[MAX_PATH_LEN];
 };
 
 struct kernfs_node___old {
@@ -32,6 +39,7 @@ struct kernfs_node___old {
 } __attribute__((preserve_access_index));
 
 static const struct caller new_caller = {};
+static const struct cgroup_path new_path = {};
 
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -40,6 +48,14 @@ struct {
   __type(key, struct caller_key);
   __type(value, struct caller);
 } callers SEC(".maps");
+
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(map_flags, BPF_F_NO_COMMON_LRU);
+  __uint(max_entries, 1);
+  __type(key, __u64);
+  __type(value, struct cgroup_path);
+} cgroup_paths SEC(".maps");
 
 static __always_inline struct kernfs_node *parent_node(struct kernfs_node *node) {
   struct kernfs_node *parent = NULL;
@@ -71,8 +87,55 @@ static __noinline int read_unit(struct task_struct *task, struct caller *caller)
   return 0;
 }
 
-static __always_inline __u32 keep_caller(__u64 cgroup_id) {
+static __noinline int read_path(struct task_struct *task, __u64 cgroup_id, struct cgroup_path *path) {
+  struct kernfs_node *node = task->cgroups->dfl_cgrp->kn;
+  __u32 size = 0;
+
+  if (node->id != cgroup_id) {
+    return 0;
+  }
+
+  for (int i = 0; node && i < MAX_CGROUP_DEPTH; i++) {
+    const char *name = NULL;
+    __u64 id = 0;
+
+    bpf_probe_read_kernel(&id, sizeof(id), &node->id);
+    if (id == cgroup_root) {
+      path->size = size;
+      return 0;
+    }
+    if (size > MAX_PATH_LEN - MAX_NAME_LEN) {
+      return 0;
+    }
+
+    bpf_probe_read_kernel(&name, sizeof(name), &node->name);
+    long length = bpf_probe_read_kernel_str(path->names + size, MAX_NAME_LEN, name);
+    if (length <= 0 || length >= MAX_NAME_LEN) {
+      return 0;
+    }
+    size += length;
+    node = parent_node(node);
+  }
+
+  return 0;
+}
+
+static __always_inline void keep_path(__u64 cgroup_id) {
+  struct cgroup_path *path = bpf_map_lookup_elem(&cgroup_paths, &cgroup_id);
+  if (!path) {
+    bpf_map_update_elem(&cgroup_paths, &cgroup_id, &new_path, BPF_NOEXIST);
+    path = bpf_map_lookup_elem(&cgroup_paths, &cgroup_id);
+  }
+  if (path && !path->size) {
+    read_path(bpf_get_current_task_btf(), cgroup_id, path);
+  }
+}
+
+static __always_inline __u32 keep_caller(__u64 cgroup_id, __u64 last_cgroup_id) {
   if (!keep_callers) {
+    if (cgroup_root && cgroup_id != last_cgroup_id) {
+      keep_path(cgroup_id);
+    }
     return 0;
   }
 

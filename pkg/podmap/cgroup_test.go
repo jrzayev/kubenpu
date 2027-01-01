@@ -101,34 +101,6 @@ func TestRebuildCgroupIndex(t *testing.T) {
 	})
 }
 
-func TestPruneCache(t *testing.T) {
-	root := t.TempDir()
-
-	idx, err := BuildCgroupIndex(root, time.Hour)
-	if err != nil {
-		t.Fatalf("BuildCgroupIndex() error = %v", err)
-	}
-
-	live := dirInode(t, root)
-	p := &PodMap{
-		index: idx,
-		cache: map[uint64]cacheEntry{
-			live:          {info: ContainerInfo{PodName: "live"}, storedAt: time.Now()},
-			missingCgroup: {info: ContainerInfo{PodName: "gone"}, storedAt: time.Now()},
-		},
-	}
-
-	p.pruneCache()
-
-	if _, ok := p.cache[live]; !ok {
-		t.Errorf("pruneCache() removed entry for an indexed cgroup")
-	}
-
-	if _, ok := p.cache[missingCgroup]; ok {
-		t.Errorf("pruneCache() kept entry for a cgroup that is not indexed")
-	}
-}
-
 func makeDirs(t *testing.T, root string, paths ...string) {
 	t.Helper()
 

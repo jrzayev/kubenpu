@@ -117,7 +117,7 @@ Only with [`config.lsm`](access-control.md).
 | metric | type | labels | meaning |
 |--------|------|--------|---------|
 | `kubenpu_events_dropped_total` | counter | `reason` | calls, jobs and interrupts that are missing in the other metrics, see [Lost events](#lost-events) |
-| `kubenpu_cgroup_index_rebuilds_total` | counter | none | how often the agent read the cgroup tree again to find a new container |
+| `kubenpu_cgroup_index_rebuilds_total` | counter | none | how often the agent read the cgroup tree again to find a container. In Kubernetes mode this is rare, see [Lost events](#lost-events) |
 | `kubenpu_sched_ext_enabled` | gauge | none | 1 when the [sched_ext scheduler](sched-ext.md) is attached |
 | `kubenpu_sched_ext_events_total` | counter | `event` | placement decisions of that scheduler |
 
@@ -182,6 +182,12 @@ The agent does not estimate. A call that it saw but could not count is in
 | `lookup_error` | the container runtime did not answer |
 | `device_unknown` | the device is not known to the agent |
 | `user_memory_unreadable` | the arguments of a driver call could not be read. Only with NVIDIA and `/dev/kfd` |
+
+In Kubernetes mode a container can end right after its first call and is still counted. The
+eBPF programs keep the path of its cgroup, and the container runtime still knows its pod.
+For a TPU or another VFIO device the agent looks for the container only every 5 seconds,
+see `KUBENPU_INTERVAL` in [Settings](installation.md#settings). A container there that ends
+earlier can be in `not_indexed`.
 
 This query shows real losses:
 

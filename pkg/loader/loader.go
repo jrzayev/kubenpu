@@ -78,7 +78,7 @@ func newLoader(callers *Callers, debug, traceAll bool) (*Loader, error) {
 	}
 
 	if traceAll {
-		if err := enable(spec, bpfVarTraceAll); err != nil {
+		if err := setVariable(spec, bpfVarTraceAll, uint8(1)); err != nil {
 			return nil, err
 		}
 	}

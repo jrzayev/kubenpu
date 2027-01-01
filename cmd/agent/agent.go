@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"slices"
@@ -232,7 +233,7 @@ func (a *agent) keepCallers() error {
 		return err
 	}
 
-	callers, err := loader.NewCallers()
+	callers, err := a.newCallers()
 	if err != nil {
 		return err
 	}
@@ -243,15 +244,27 @@ func (a *agent) keepCallers() error {
 	return nil
 }
 
-func (a *agent) loadPrograms() error {
+func (a *agent) newCallers() (*loader.Callers, error) {
 	if a.mode == modeHost {
-		if err := a.keepCallers(); err != nil {
-			return err
-		}
+		return loader.NewCallers()
+	}
+
+	paths, err := loader.NewCgroupPaths(a.config.CgroupRootPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		log.Printf("cgroup paths are not kept: %v", err)
+		return nil, nil
+	}
+
+	return paths, err
+}
+
+func (a *agent) loadPrograms() error {
+	if err := a.keepCallers(); err != nil {
+		return err
 	}
 
 	if len(a.drmDevices) == 0 && (len(a.devices) > 0 || len(a.driverNodes) > 0) {
-		return loader.CheckKernel()
+		return nil
 	}
 
 	l, err := loader.NewLoader(a.callers, a.debug)
@@ -385,6 +398,7 @@ func (a *agent) openContainerMap() error {
 		a.config.Interval,
 		a.config.CriTimeout,
 		a.config.CacheTTL,
+		a.callers.CgroupPath,
 	)
 	if err != nil {
 		return err

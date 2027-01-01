@@ -1,12 +1,12 @@
 package loader
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -15,20 +15,21 @@ import (
 )
 
 const (
-	testCgroups = "/sys/fs/cgroup"
-	testIoctl   = 0xC0104442
+	testCgroups   = "/sys/fs/cgroup"
+	testContainer = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	testIoctl     = 0xC0104442
 )
 
-func newTestCallers(t *testing.T) *Callers {
+func newTestCallers(t *testing.T, create func() (*Callers, error)) *Callers {
 	t.Helper()
 
 	if os.Geteuid() != 0 {
 		t.Skip("requires root to load eBPF programs")
 	}
 
-	callers, err := NewCallers()
+	callers, err := create()
 	if err != nil {
-		t.Fatalf("NewCallers() error = %v", err)
+		t.Fatalf("create() error = %v", err)
 	}
 	t.Cleanup(func() {
 		if cerr := callers.Close(); cerr != nil {
@@ -48,8 +49,8 @@ func newCallRecorder(t *testing.T, callers *Callers) (*Loader, func() Event) {
 	}
 	spec.Programs[bpfProgKubenpuIoctl].AttachTo = "random_ioctl"
 	spec.Programs[bpfProgKubenpuIoctlExit].AttachTo = "random_ioctl"
-	if err = enable(spec, bpfVarTraceAll); err != nil {
-		t.Fatalf("enable() error = %v", err)
+	if err = setVariable(spec, bpfVarTraceAll, uint8(1)); err != nil {
+		t.Fatalf("setVariable() error = %v", err)
 	}
 	opts, err := callers.LoadOptions(spec, false)
 	if err != nil {
@@ -137,6 +138,59 @@ func ownCgroup(t *testing.T) string {
 	return path
 }
 
+func makeCgroup(t *testing.T, path string) uint64 {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Join(testCgroups, path), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Stat(filepath.Join(testCgroups, path), &stat); err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+
+	return stat.Ino
+}
+
+func removeCgroups(t *testing.T, path, parent string) {
+	t.Helper()
+
+	for ; path != parent; path = filepath.Dir(path) {
+		if err := os.Remove(filepath.Join(testCgroups, path)); err != nil {
+			t.Fatalf("Remove() error = %v", err)
+		}
+	}
+}
+
+func existingParent(t *testing.T, path string) string {
+	t.Helper()
+
+	for ; path != "."; path = filepath.Dir(path) {
+		if _, err := os.Stat(filepath.Join(testCgroups, path)); err == nil {
+			return path
+		}
+	}
+
+	return path
+}
+
+func callFromCgroup(t *testing.T, call func() Event, path string) Event {
+	t.Helper()
+
+	before, parent := ownCgroup(t), existingParent(t, path)
+	id := makeCgroup(t, path)
+	joinCgroup(t, path)
+	event := call()
+	joinCgroup(t, before)
+	removeCgroups(t, path, parent)
+
+	if event.CgroupID != id {
+		t.Errorf("call from cgroup %d, want %d", event.CgroupID, id)
+	}
+
+	return event
+}
+
 func setProcessName(t *testing.T, name string) {
 	t.Helper()
 
@@ -177,7 +231,7 @@ func onThreadWithOtherName(t *testing.T, run func()) {
 }
 
 func TestCallerUnit(t *testing.T) {
-	const container = "docker-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope"
+	const container = "docker-" + testContainer + ".scope"
 
 	longName := strings.Repeat("a", unix.NAME_MAX-len(".service")) + ".service"
 	tests := []struct {
@@ -198,38 +252,23 @@ func TestCallerUnit(t *testing.T) {
 		{"no unit", "docker/0123456789ab", ""},
 	}
 
-	callers := newTestCallers(t)
+	callers := newTestCallers(t, NewCallers)
 	_, call := newCallRecorder(t, callers)
 	keepProcessName(t)
 	setProcessName(t, "llm")
-	before := ownCgroup(t)
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root := fmt.Sprintf("kubenpu-test-%d-%d", os.Getpid(), i)
-			path := filepath.Join(root, tt.cgroup)
-			if err := os.MkdirAll(filepath.Join(testCgroups, path), 0o755); err != nil {
-				t.Fatalf("MkdirAll() error = %v", err)
-			}
-			var stat syscall.Stat_t
-			if err := syscall.Stat(filepath.Join(testCgroups, path), &stat); err != nil {
-				t.Fatalf("Stat() error = %v", err)
-			}
-
-			joinCgroup(t, path)
-			onThreadWithOtherName(t, func() {
-				if event := call(); event.CgroupID != stat.Ino || event.CommHash == 0 {
-					t.Errorf("event = %+v, want cgroup %d and a hash of the name", event, stat.Ino)
-				}
-			})
-			joinCgroup(t, before)
-			for dir := path; dir != "."; dir = filepath.Dir(dir) {
-				if err := os.Remove(filepath.Join(testCgroups, dir)); err != nil {
-					t.Fatalf("Remove() error = %v", err)
-				}
+			path := filepath.Join(fmt.Sprintf("kubenpu-test-%d-%d", os.Getpid(), i), tt.cgroup)
+			event := callFromCgroup(t, func() (event Event) {
+				onThreadWithOtherName(t, func() { event = call() })
+				return event
+			}, path)
+			if event.CommHash == 0 {
+				t.Error("CommHash = 0, want a hash of the name")
 			}
 
-			comm, unit, ok := callers.Lookup(stat.Ino, uint32(os.Getpid()))
+			comm, unit, ok := callers.Lookup(event.CgroupID, uint32(os.Getpid()))
 			if !ok || comm != "llm" || unit != tt.unit {
 				t.Errorf("Lookup() = %q, %q, %v, want llm, %q", comm, unit, ok, tt.unit)
 			}
@@ -238,7 +277,7 @@ func TestCallerUnit(t *testing.T) {
 }
 
 func TestCallerName(t *testing.T) {
-	callers := newTestCallers(t)
+	callers := newTestCallers(t, NewCallers)
 	_, call := newCallRecorder(t, callers)
 	keepProcessName(t)
 
@@ -268,6 +307,80 @@ func TestCallerName(t *testing.T) {
 	}
 }
 
+func TestCgroupPath(t *testing.T) {
+	const (
+		podSlice = "kubepods-burstable-pod0a1b2c3d_1111_2222_3333_444455556666.slice/"
+		slices   = "kubepods.slice/kubepods-burstable.slice/"
+		scope    = slices + podSlice + "cri-containerd-" + testContainer + ".scope"
+	)
+
+	long := strings.Repeat("a", 254)
+	tests := []struct {
+		name   string
+		cgroup string
+		kept   bool
+	}{
+		{"systemd", scope, true},
+		{"systemd cri-o with crun", slices + podSlice + "crio-" + testContainer + ".scope/container", true},
+		{"cgroupfs", "kubepods/burstable/pod0a1b2c3d-1111-2222-3333-444455556666/" + testContainer, true},
+		{"kubelet with an own slice", "kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-burstable.slice/kubelet-" +
+			podSlice + "cri-containerd-" + testContainer + ".scope", true},
+		{"docker in a container", scope + "/system.slice/docker-" + testContainer + ".scope", true},
+		{"service", "system.slice/llm.service", true},
+		{"longest path", strings.Join([]string{long, long, long, "a"}, "/"), true},
+		{"deepest cgroup", scope + strings.Repeat("/a", 27), true},
+
+		{"path too long", strings.Join([]string{long, long, long, "aa"}, "/"), false},
+		{"name too long", "a/" + long + "a", false},
+		{"name longer than a file name", "a/" + strings.Repeat("a", 1000), false},
+		{"cgroup too deep", scope + strings.Repeat("/a", 28), false},
+		{"root of the agent", "", false},
+		{"outside the root of the agent", "../llm.service", false},
+	}
+
+	root := fmt.Sprintf("kubenpu-test-%d/docker", os.Getpid())
+	callers := newTestCallers(t, func() (*Callers, error) {
+		makeCgroup(t, root)
+		return NewCgroupPaths(filepath.Join(testCgroups, root))
+	})
+	t.Cleanup(func() { removeCgroups(t, root, ".") })
+	_, call := newCallRecorder(t, callers)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cgroup := filepath.Join(root, tt.cgroup)
+			event := callFromCgroup(t, call, cgroup)
+			if event.CommHash != 0 {
+				t.Errorf("CommHash = %#x, want 0", event.CommHash)
+			}
+
+			want := ""
+			if tt.kept {
+				want = tt.cgroup
+			}
+			if got, ok := callers.CgroupPath(event.CgroupID); got != want || ok != tt.kept {
+				t.Errorf("CgroupPath() = %q, %v, want %q, %v", got, ok, want, tt.kept)
+			}
+		})
+	}
+}
+
+func TestCgroupPathFromHostRoot(t *testing.T) {
+	callers := newTestCallers(t, func() (*Callers, error) { return NewCgroupPaths(testCgroups) })
+	_, call := newCallRecorder(t, callers)
+
+	cgroup := fmt.Sprintf("kubenpu-test-%d.slice/docker-%s.scope/init.scope", os.Getpid(), testContainer)
+	for _, want := range []string{cgroup, strings.TrimPrefix(ownCgroup(t), "/")} {
+		event := call()
+		if want == cgroup {
+			event = callFromCgroup(t, call, cgroup)
+		}
+		if got, ok := callers.CgroupPath(event.CgroupID); !ok || got != want {
+			t.Errorf("CgroupPath() = %q, %v, want %q", got, ok, want)
+		}
+	}
+}
+
 func TestWithoutCallers(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root to load eBPF programs")
@@ -280,13 +393,18 @@ func TestWithoutCallers(t *testing.T) {
 	if event.CommHash != 0 {
 		t.Errorf("CommHash = %#x, want 0", event.CommHash)
 	}
-	if got := l.bpfObjects.Callers.MaxEntries(); got != 1 {
-		t.Errorf("the map has room for %d callers, want 1", got)
-	}
+	for _, entries := range []*ebpf.Map{l.bpfObjects.Callers, l.bpfObjects.CgroupPaths} {
+		if got := entries.MaxEntries(); got != 1 {
+			t.Errorf("%s has room for %d entries, want 1", entries, got)
+		}
 
-	var key bpfCallerKey
-	if err := l.bpfObjects.Callers.NextKey(nil, &key); err == nil {
-		t.Errorf("the map has the caller %+v, want none", key)
+		key := make([]byte, entries.KeySize())
+		if err := entries.NextKey(nil, key); err == nil {
+			t.Errorf("%s has the key %v, want none", entries, key)
+		}
+	}
+	if _, ok := callers.CgroupPath(event.CgroupID); ok {
+		t.Error("CgroupPath() = true, want false")
 	}
 	if _, _, ok := callers.Lookup(event.CgroupID, event.TGID); ok {
 		t.Error("Lookup() = true, want false")
@@ -296,41 +414,54 @@ func TestWithoutCallers(t *testing.T) {
 	}
 }
 
-func TestFullMapKeepsNewCallers(t *testing.T) {
-	const (
-		perCPU = 32
-		newest = 16
-	)
+func TestFullMapKeepsNewEntries(t *testing.T) {
+	tests := []struct {
+		name   string
+		create func() (*Callers, error)
+		perCPU int
+	}{
+		{bpfMapCallers, NewCallers, callersPerCPU},
+		{bpfMapCgroupPaths, func() (*Callers, error) { return NewCgroupPaths(testCgroups) }, cgroupPathsPerCPU},
+	}
 
-	callers := newTestCallers(t)
 	cpus := ebpf.MustPossibleCPU()
-	if got := int(callers.entries.MaxEntries()); got < callersPerCPU*cpus {
-		t.Errorf("room for %d callers on %d CPUs, want at least %d", got, cpus, callersPerCPU*cpus)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := int(newTestCallers(t, tt.create).entries.MaxEntries()); got < tt.perCPU*cpus {
+				t.Errorf("room for %d entries on %d CPUs, want at least %d", got, cpus, tt.perCPU*cpus)
+			}
 
-	spec, err := loadBpf()
-	if err != nil {
-		t.Fatalf("loadBpf() error = %v", err)
+			spec, err := loadBpf()
+			if err != nil {
+				t.Fatalf("loadBpf() error = %v", err)
+			}
+			spec.Maps[tt.name].MaxEntries = uint32(tt.perCPU * cpus)
+			entries, err := ebpf.NewMap(spec.Maps[tt.name])
+			if err != nil {
+				t.Fatalf("NewMap() error = %v", err)
+			}
+			defer entries.Close()
+
+			fillOnEveryCPU(t, entries, tt.perCPU)
+		})
 	}
-	spec.Maps[bpfMapCallers].MaxEntries = uint32(perCPU * cpus)
-	entries, err := ebpf.NewMap(spec.Maps[bpfMapCallers])
-	if err != nil {
-		t.Fatalf("NewMap() error = %v", err)
-	}
-	defer entries.Close()
-	full := &Callers{entries: entries}
+}
+
+func fillOnEveryCPU(t *testing.T, entries *ebpf.Map, perCPU int) {
+	t.Helper()
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var before unix.CPUSet
-	if err = unix.SchedGetaffinity(0, &before); err != nil {
+	if err := unix.SchedGetaffinity(0, &before); err != nil {
 		t.Fatalf("SchedGetaffinity() error = %v", err)
 	}
 	defer unix.SchedSetaffinity(0, &before)
 
-	tgid := uint32(0)
+	id := uint64(0)
+	key, value := make([]byte, entries.KeySize()), make([]byte, entries.ValueSize())
 	for range 10 {
-		for cpu := range cpus {
+		for cpu := range ebpf.MustPossibleCPU() {
 			var one unix.CPUSet
 			one.Set(cpu)
 			if !before.IsSet(cpu) || unix.SchedSetaffinity(0, &one) != nil {
@@ -338,14 +469,16 @@ func TestFullMapKeepsNewCallers(t *testing.T) {
 			}
 
 			for range perCPU {
-				tgid++
-				if err = entries.Put(&bpfCallerKey{CgroupId: 1, Tgid: tgid}, &bpfCaller{}); err != nil {
+				id++
+				binary.NativeEndian.PutUint64(key, id)
+				if err := entries.Put(key, value); err != nil {
 					t.Fatalf("Put() error = %v", err)
 				}
 			}
-			for i := range uint32(newest) {
-				if _, _, ok := full.Lookup(1, tgid-i); !ok {
-					t.Fatalf("CPU %d: caller %d is missing after %d newer callers", cpu, tgid-i, i)
+			for i := range uint64(perCPU / 2) {
+				binary.NativeEndian.PutUint64(key, id-i)
+				if err := entries.Lookup(key, value); err != nil {
+					t.Fatalf("CPU %d: entry %d is missing after %d newer entries: %v", cpu, id-i, i, err)
 				}
 			}
 		}

@@ -40,6 +40,12 @@ type bpfCallerKey struct {
 	Pad      uint32
 }
 
+type bpfCgroupPath struct {
+	_     structs.HostLayout
+	Size  uint32
+	Names [768]uint8
+}
+
 type bpfDeviceKey struct {
 	_     structs.HostLayout
 	Major uint32
@@ -80,6 +86,7 @@ type bpfIoctlKey struct {
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	bpfMapCallers           = "callers"
+	bpfMapCgroupPaths       = "cgroup_paths"
 	bpfMapDevices           = "devices"
 	bpfMapDropped           = "dropped"
 	bpfMapEvents            = "events"
@@ -87,6 +94,7 @@ const (
 	bpfMapIoctls            = "ioctls"
 	bpfProgKubenpuIoctl     = "kubenpu_ioctl"
 	bpfProgKubenpuIoctlExit = "kubenpu_ioctl_exit"
+	bpfVarCgroupRoot        = "cgroup_root"
 	bpfVarKeepCallers       = "keep_callers"
 	bpfVarTraceAll          = "trace_all"
 	bpfVarUnusedEvent       = "unused_event"
@@ -142,18 +150,20 @@ type bpfProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
-	Callers  *ebpf.MapSpec `ebpf:"callers"`
-	Devices  *ebpf.MapSpec `ebpf:"devices"`
-	Dropped  *ebpf.MapSpec `ebpf:"dropped"`
-	Events   *ebpf.MapSpec `ebpf:"events"`
-	Inflight *ebpf.MapSpec `ebpf:"inflight"`
-	Ioctls   *ebpf.MapSpec `ebpf:"ioctls"`
+	Callers     *ebpf.MapSpec `ebpf:"callers"`
+	CgroupPaths *ebpf.MapSpec `ebpf:"cgroup_paths"`
+	Devices     *ebpf.MapSpec `ebpf:"devices"`
+	Dropped     *ebpf.MapSpec `ebpf:"dropped"`
+	Events      *ebpf.MapSpec `ebpf:"events"`
+	Inflight    *ebpf.MapSpec `ebpf:"inflight"`
+	Ioctls      *ebpf.MapSpec `ebpf:"ioctls"`
 }
 
 // bpfVariableSpecs contains global variables before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfVariableSpecs struct {
+	CgroupRoot  *ebpf.VariableSpec `ebpf:"cgroup_root"`
 	KeepCallers *ebpf.VariableSpec `ebpf:"keep_callers"`
 	TraceAll    *ebpf.VariableSpec `ebpf:"trace_all"`
 	UnusedEvent *ebpf.VariableSpec `ebpf:"unused_event"`
@@ -179,17 +189,19 @@ func (o *bpfObjects) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
-	Callers  *ebpf.Map `ebpf:"callers"`
-	Devices  *ebpf.Map `ebpf:"devices"`
-	Dropped  *ebpf.Map `ebpf:"dropped"`
-	Events   *ebpf.Map `ebpf:"events"`
-	Inflight *ebpf.Map `ebpf:"inflight"`
-	Ioctls   *ebpf.Map `ebpf:"ioctls"`
+	Callers     *ebpf.Map `ebpf:"callers"`
+	CgroupPaths *ebpf.Map `ebpf:"cgroup_paths"`
+	Devices     *ebpf.Map `ebpf:"devices"`
+	Dropped     *ebpf.Map `ebpf:"dropped"`
+	Events      *ebpf.Map `ebpf:"events"`
+	Inflight    *ebpf.Map `ebpf:"inflight"`
+	Ioctls      *ebpf.Map `ebpf:"ioctls"`
 }
 
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
 		m.Callers,
+		m.CgroupPaths,
 		m.Devices,
 		m.Dropped,
 		m.Events,
@@ -202,6 +214,7 @@ func (m *bpfMaps) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfVariables struct {
+	CgroupRoot  *ebpf.Variable `ebpf:"cgroup_root"`
 	KeepCallers *ebpf.Variable `ebpf:"keep_callers"`
 	TraceAll    *ebpf.Variable `ebpf:"trace_all"`
 	UnusedEvent *ebpf.Variable `ebpf:"unused_event"`

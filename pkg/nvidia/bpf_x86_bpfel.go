@@ -70,6 +70,7 @@ type bpfNvidiaProcess struct {
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	bpfMapCallers                    = "callers"
+	bpfMapCgroupPaths                = "cgroup_paths"
 	bpfMapNvidiaCalls                = "nvidia_calls"
 	bpfMapNvidiaClients              = "nvidia_clients"
 	bpfMapNvidiaConfig               = "nvidia_config"
@@ -89,6 +90,7 @@ const (
 	bpfProgKubenpuNvidiaUvmFexit     = "kubenpu_nvidia_uvm_fexit"
 	bpfProgKubenpuNvidiaUvmKprobe    = "kubenpu_nvidia_uvm_kprobe"
 	bpfProgKubenpuNvidiaUvmKretprobe = "kubenpu_nvidia_uvm_kretprobe"
+	bpfVarCgroupRoot                 = "cgroup_root"
 	bpfVarKeepCallers                = "keep_callers"
 	bpfVarUnusedEvent                = "unused_event"
 )
@@ -153,6 +155,7 @@ type bpfProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
 	Callers         *ebpf.MapSpec `ebpf:"callers"`
+	CgroupPaths     *ebpf.MapSpec `ebpf:"cgroup_paths"`
 	NvidiaCalls     *ebpf.MapSpec `ebpf:"nvidia_calls"`
 	NvidiaClients   *ebpf.MapSpec `ebpf:"nvidia_clients"`
 	NvidiaConfig    *ebpf.MapSpec `ebpf:"nvidia_config"`
@@ -167,6 +170,7 @@ type bpfMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfVariableSpecs struct {
+	CgroupRoot  *ebpf.VariableSpec `ebpf:"cgroup_root"`
 	KeepCallers *ebpf.VariableSpec `ebpf:"keep_callers"`
 	UnusedEvent *ebpf.VariableSpec `ebpf:"unused_event"`
 }
@@ -192,6 +196,7 @@ func (o *bpfObjects) Close() error {
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
 	Callers         *ebpf.Map `ebpf:"callers"`
+	CgroupPaths     *ebpf.Map `ebpf:"cgroup_paths"`
 	NvidiaCalls     *ebpf.Map `ebpf:"nvidia_calls"`
 	NvidiaClients   *ebpf.Map `ebpf:"nvidia_clients"`
 	NvidiaConfig    *ebpf.Map `ebpf:"nvidia_config"`
@@ -205,6 +210,7 @@ type bpfMaps struct {
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
 		m.Callers,
+		m.CgroupPaths,
 		m.NvidiaCalls,
 		m.NvidiaClients,
 		m.NvidiaConfig,
@@ -220,6 +226,7 @@ func (m *bpfMaps) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfVariables struct {
+	CgroupRoot  *ebpf.Variable `ebpf:"cgroup_root"`
 	KeepCallers *ebpf.Variable `ebpf:"keep_callers"`
 	UnusedEvent *ebpf.Variable `ebpf:"unused_event"`
 }

@@ -75,6 +75,7 @@ func New(opts Options) (*Tracer, error) {
 func (t *Tracer) sharedMaps() map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		"callers":          t.objs.Callers,
+		"cgroup_paths":     t.objs.CgroupPaths,
 		"nvidia_calls":     t.objs.NvidiaCalls,
 		"nvidia_clients":   t.objs.NvidiaClients,
 		"nvidia_config":    t.objs.NvidiaConfig,

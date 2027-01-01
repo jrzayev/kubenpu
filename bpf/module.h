@@ -135,7 +135,7 @@ static __always_inline int enter(struct file *file, __u32 cmd, __u64 arg, __u8 h
   }
 
   __u64 cgroup_id = bpf_get_current_cgroup_id();
-  __u32 comm_hash = keep_caller(cgroup_id);
+  __u32 comm_hash = keep_caller(cgroup_id, call->cgroup_id);
   __u64 start_ns = bpf_ktime_get_ns();
   if (call->active) {
     if (call->hook != hook && call->file == (__u64)file && call->cmd == cmd && call->arg == arg &&

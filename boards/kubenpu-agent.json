@@ -467,7 +467,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Cgroup index rebuilds",
-      "description": "Rebuilds happen when a new pod is seen.",
+      "description": "The agent read the cgroup tree again to find a container. This is rare in Kubernetes mode.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

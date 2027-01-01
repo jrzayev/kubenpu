@@ -242,13 +242,7 @@ func (h *HostMap) store(key processKey, info ContainerInfo, commHash uint32) {
 	defer h.mu.Unlock()
 
 	if now.Sub(h.cleanedAt) >= hostCacheTTL {
-		cache := make(map[processKey]processEntry)
-		for process, entry := range h.cache {
-			if now.Sub(entry.storedAt) < hostCacheTTL {
-				cache[process] = entry
-			}
-		}
-		h.cache, h.cleanedAt = cache, now
+		h.cache, h.cleanedAt = freshEntries(h.cache, now, hostCacheTTL), now
 	}
 	if len(h.cache) >= hostCacheLimit {
 		h.cache = make(map[processKey]processEntry)
