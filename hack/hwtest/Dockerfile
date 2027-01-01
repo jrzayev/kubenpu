@@ -1,3 +1,5 @@
+ARG QUALCOMM_IMAGE=ghcr.io/quic/cloud_ai_inference_ubuntu24:1.20.2.0
+
 FROM golang:1.27 AS build
 
 WORKDIR /src
@@ -21,7 +23,7 @@ FROM python:3.12-slim AS tpu
 
 RUN pip install --no-cache-dir 'jax[tpu]==0.12.2'
 
-FROM ghcr.io/quic/cloud_ai_inference_ubuntu24:1.20.2.0 AS compiler
+FROM $QUALCOMM_IMAGE AS compiler
 
 COPY hack/hwtest/compile.py /compile.py
 

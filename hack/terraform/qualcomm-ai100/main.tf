@@ -94,7 +94,8 @@ resource "aws_instance" "machine" {
   instance_initiated_shutdown_behavior = "terminate"
 
   user_data = templatefile("${path.module}/setup.sh.tftpl", {
-    minutes = var.max_minutes
+    minutes       = var.max_minutes
+    reload_driver = var.reload_driver
   })
 
   dynamic "instance_market_options" {

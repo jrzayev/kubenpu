@@ -22,6 +22,12 @@ variable "max_minutes" {
   default     = 180
 }
 
+variable "reload_driver" {
+  description = "Load the driver of the cards again after the firmware is installed"
+  type        = bool
+  default     = true
+}
+
 variable "public_key_path" {
   description = "SSH public key"
   type        = string

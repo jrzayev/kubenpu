@@ -5,9 +5,11 @@ vendor=qaic
 worker_program=qualcomm.py
 worker_python=/opt/qeff-env/bin/python3
 worker_arguments=(0)
-worker_image=ghcr.io/quic/cloud_ai_inference_ubuntu24:1.20.2.0
+worker_image=${HWTEST_IMAGE:-ghcr.io/quic/cloud_ai_inference_ubuntu24:1.20.2.0}
 device_files=('/dev/accel/accel*')
 lsm_modes=(audit enforce)
+kernel_log=(journalctl -o short-iso --no-hostname --no-pager _TRANSPORT=kernel)
+firmware_files=(sbl.bin fw1.bin fw2.bin fw5.bin fw9.bin fw10.bin)
 calls=kubenpu_ioctl_total
 network=/opt/qti-aic/test-data/aic100/v2/14nsp/14nsp-quant-resnet50
 programs=$root/hwtest/programs
@@ -47,13 +49,52 @@ all_cards_ready() {
   [[ -n $(cards) && $(ready_cards) == "$(cards | wc -l)" ]]
 }
 
-check_cards() {
-  local count
+card_ready() {
+  local path
 
-  wait_until 420 all_cards_ready
+  path=/dev/accel/$(basename "/sys/bus/pci/devices/$1/accel/"accel*)
+  [[ -c $path ]] && (exec 3<> "$path") 2> /dev/null
+}
+
+card_step() {
+  local name
+
+  name=$(basename "/sys/bus/pci/devices/$1/"mhi*)
+  driver_log | sed -nE "s/^.*\[ *([0-9]+)[.][0-9]+\] [^ ]+ $name(_QAIC_SAHARA|_QAIC_CONTROL)?: (.* cmd received.*|request for image .*|Error loading firmware.*|MHI did not .*|Device MHI is not .*|probe with driver .* failed.*)/\1 \3/p" | tail -n 1
+}
+
+card_settled() {
+  local time step
+
+  ! card_ready "$1" || return 0
+  read -r time step < <(card_step "$1")
+  case $step in
+    HELLO* | READ_DATA*) (($(cut -d. -f1 /proc/uptime) - time > 120 * slow)) ;;
+    '' | *' cmd received'* | 'request for image'*) return 1 ;;
+  esac
+}
+
+all_cards_settled() {
+  local address
+
+  while IFS= read -r address; do
+    card_settled "$address" || return 1
+  done < <(cards)
+}
+
+check_cards() {
+  local count address time step
+
+  wait_until 420 all_cards_settled
   count=$(cards | wc -l)
   expect "$title, cards that can be opened" "$(ready_cards)" "$((count > 0 ? count : 1))"
-  all_cards_ready
+  ! all_cards_ready || return 0
+  while IFS= read -r address <&3; do
+    ! card_ready "$address" || continue
+    read -r time step < <(card_step "$address")
+    info "$title, $address is not ready, last step" "${step:-unknown}${time:+, $(($(cut -d. -f1 /proc/uptime) - time)) seconds ago}"
+  done 3< <(cards)
+  return 1
 }
 
 driver_log() {
@@ -69,6 +110,11 @@ driver_log() {
 
 driver_errors() {
   driver_log | grep -E '^kern *:(emerg|alert|crit|err) *:'
+}
+
+card_logs() {
+  tail -n "$1" /sys/kernel/debug/accel/*/bootlog
+  echo
 }
 
 show_driver_errors() {
@@ -177,6 +223,43 @@ check_answer() {
   stop_worker hwtest-gate
 }
 
+firmware_path() {
+  local suffix directory
+
+  for suffix in '' .zst .xz; do
+    for directory in "$(cat /sys/module/firmware_class/parameters/path)" "/lib/firmware/updates/$(uname -r)" /lib/firmware/updates \
+      "/lib/firmware/$(uname -r)" /lib/firmware; do
+      if [[ -n $directory && -f $directory/qcom/aic100/$1$suffix ]]; then
+        echo "$directory/qcom/aic100/$1$suffix"
+        return
+      fi
+    done
+  done
+}
+
+read_firmware() {
+  local path
+
+  path=$(firmware_path "$1")
+  case $path in
+    *.zst) zstd -dcq "$path" ;;
+    *.xz) xz -dc "$path" ;;
+    *) cat "$path" ;;
+  esac
+}
+
+show_firmware() {
+  local name path version
+
+  for name in "${firmware_files[@]}"; do
+    path=$(firmware_path "$name")
+    info "firmware $name" "${path:-missing}${path:+, $(read_firmware "$name" | wc -c) bytes, sha256 $(read_firmware "$name" | sha256sum | cut -d' ' -f1)}"
+  done
+  version=$(read_firmware sbl.bin | grep -aoE 'QC_IMAGE_VERSION_STRING=[[:graph:]]+' | cut -d= -f2 | sort -u | paste -sd' ')
+  info 'QC_IMAGE_VERSION_STRING of sbl.bin' "${version:-not found}"
+  info 'signer of fw5.bin' "$(read_firmware fw5.bin | python3 "$programs/signer.py")"
+}
+
 gate() {
   local bad
 
@@ -186,7 +269,7 @@ gate() {
   namespace=hwtest-allowed stop_workers
   versions qaic mhi
   info packages "$(dpkg-query -W -f '${Package} ${Version} ' linux-firmware-qualcomm-misc bpftrace 2>&1)"
-  info 'firmware files' "$(find /lib/firmware/qcom/aic100/ -type f -printf '%f ' 2>&1)"
+  show_firmware
   info 'PCI devices of Qualcomm' "$(lspci -d 17cb: | wc -l)"
   if check_driver && prepare_redaction && check_image; then
     check_util
@@ -199,7 +282,9 @@ gate() {
     save gate passed
     return
   fi
-  show 100 driver_log
+  show 2000 driver_log
+  card_logs +1 > "$state/bootlog.log" 2>&1
+  show 400 card_logs 50
   say 'The gate failed, the other parts do not run. Destroy the machine.'
 }
 
